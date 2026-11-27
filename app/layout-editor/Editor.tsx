@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { gridLayout, itemsRegistry } from "../data";
 import { resolveGridPlacements } from "../grid-layout";
 import type { GridPlacement } from "../types";
@@ -15,8 +15,70 @@ const initialPlacements = resolveGridPlacements(
 );
 const MIN_ROWS = gridLayout.minRows;
 const CELL_HEIGHT = 146;
+type EditableTab = "all" | "blender" | "photography" | "scratch" | "links" | "profile";
+type SavedTabLayouts = Partial<Record<Exclude<EditableTab, "all">, { columns: number; minRows: number; placements: GridPlacement[] }>>;
+const SAVED_TAB_LAYOUTS_KEY = "portfolio-tab-layouts-v1";
+
+function readSavedLayouts(): SavedTabLayouts {
+  try {
+    return JSON.parse(window.localStorage.getItem(SAVED_TAB_LAYOUTS_KEY) ?? "{}") as SavedTabLayouts;
+  } catch {
+    return {};
+  }
+}
+const EDITABLE_TABS: { id: EditableTab; label: string }[] = [
+  { id: "all", label: "メイン" },
+  { id: "blender", label: "Blender" },
+  { id: "photography", label: "写真" },
+  { id: "scratch", label: "Scratch" },
+  { id: "links", label: "リンク" },
+  { id: "profile", label: "プロフィール" },
+];
+
+function itemIdsForTab(tab: EditableTab) {
+  if (tab === "all") return Object.keys(itemsRegistry);
+  if (tab === "blender") return ["brand", ...Object.values(itemsRegistry).filter((item) => item.type === "project" && item.tags.some((tag) => tag.label === "Blender")).map((item) => item.type === "project" ? item.id : "")];
+  if (tab === "photography") return ["brand", ...Object.values(itemsRegistry).filter((item) => item.type === "project" && item.category === "Photography").map((item) => item.type === "project" ? item.id : "")];
+  if (tab === "scratch") return ["brand", ...Object.values(itemsRegistry).filter((item) => item.type === "project" && item.category === "Scratch").map((item) => item.type === "project" ? item.id : "")];
+  if (tab === "links") return ["brand", ...Object.values(itemsRegistry).filter((item) => item.type === "socialLink" || (item.type === "project" && item.category === "Web")).map((item) => item.type === "socialLink" || item.type === "project" ? item.id : "")];
+  return ["brand", "about", "skills", "specs", "apps", "visualizer", "iss", "countdown", "status", "quote"].filter((id) => id in itemsRegistry);
+}
+
+function initialLayoutForTab(tab: EditableTab): GridPlacement[] {
+  if (tab === "all") return initialPlacements.map((placement) => ({ ...placement }));
+  const locallySaved = readSavedLayouts()[tab];
+  if (locallySaved) return locallySaved.placements.map((placement) => ({ ...placement }));
+  const configured = gridLayout.tabs[tab];
+  if (configured) return configured.placements.map((placement) => ({ ...placement }));
+  const brand = initialPlacements.find((placement) => placement.id === "brand");
+  const placements: GridPlacement[] = brand ? [{ ...brand }] : [];
+  for (const id of itemIdsForTab(tab).filter((itemId) => itemId !== "brand")) {
+    let open: { column: number; row: number } | null = null;
+    for (let row = 0; open === null; row++) {
+      for (let column = 0; column < gridLayout.columns; column++) {
+        const overlaps = placements.some((placement) =>
+          column < placement.column + (placement.columnSpan ?? 1) && column + 1 > placement.column &&
+          row < placement.row + (placement.rowSpan ?? 1) && row + 1 > placement.row,
+        );
+        if (!overlaps) {
+          open = { column, row };
+          break;
+        }
+      }
+    }
+    placements.push({ id, ...open });
+  }
+  return placements;
+}
+
+function initialSettingsForTab(tab: EditableTab) {
+  if (tab === "all") return { columns: gridLayout.columns, minRows: gridLayout.minRows };
+  const saved = readSavedLayouts()[tab] ?? gridLayout.tabs[tab];
+  return { columns: saved?.columns ?? gridLayout.columns, minRows: saved?.minRows ?? gridLayout.minRows };
+}
 
 function labelFor(id: string, itemId = id) {
+  if (itemId === "brand") return "ロゴ";
   if (itemId === "countdown") return "Countdown to 2027";
   const item = itemsRegistry[itemId];
   if (item?.type === "project") return item.title;
@@ -32,32 +94,18 @@ function imageFor(id: string, itemId = id) {
 export default function LayoutEditorPage() {
   const [placements, setPlacements] = useState<GridPlacement[]>(initialPlacements);
   const [columns, setColumns] = useState(gridLayout.columns);
+  const [minRows, setMinRows] = useState(gridLayout.minRows);
+  const [activeTab, setActiveTab] = useState<EditableTab>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [saved, setSaved] = useState(false);
 
   const selected = placements.find((placement) => placement.id === selectedId) ?? null;
-  const rows = Math.max(
-    MIN_ROWS,
-    ...placements.map((placement) => placement.row + (placement.rowSpan ?? 1)),
-  ) + 2;
+  const minOccupiedRows = Math.max(1, ...placements.map((placement) => placement.row + (placement.rowSpan ?? 1)));
+  const rows = Math.max(minRows, minOccupiedRows);
   const minColumns = Math.max(1, ...placements.map((placement) => placement.column + (placement.columnSpan ?? 1)));
   const placedIds = new Set(placements.map((placement) => placement.itemId ?? placement.id));
-  const unplaced = Object.keys(itemsRegistry).filter((id) => !placedIds.has(id));
-  const layoutCode = useMemo(() => {
-    const ordered = [...placements].sort((a, b) => a.row - b.row || a.column - b.column);
-    const rowsCode = ordered.map((placement) => {
-      const span = [
-        placement.itemId ? `itemId: "${placement.itemId}"` : "",
-        placement.columnSpan && placement.columnSpan !== 1 ? `columnSpan: ${placement.columnSpan}` : "",
-        placement.rowSpan && placement.rowSpan !== 1 ? `rowSpan: ${placement.rowSpan}` : "",
-      ].filter(Boolean);
-      const details = [`id: "${placement.id}"`, `column: ${placement.column}`, `row: ${placement.row}`, ...span];
-      return `    { ${details.join(", ")} },`;
-    });
-    return `columns: ${columns},\nminRows: ${MIN_ROWS},\nautoFlow: [],\nplacements: [\n${rowsCode.join("\n")}\n],`;
-  }, [columns, placements]);
-
+  const unplaced = itemIdsForTab(activeTab).filter((id) => !placedIds.has(id));
   function canPlace(id: string, column: number, row: number, current = placements) {
     const moving = current.find((placement) => placement.id === id);
     if (!moving || column < 0 || row < 0 || column + (moving.columnSpan ?? 1) > columns) return false;
@@ -92,7 +140,7 @@ export default function LayoutEditorPage() {
       placement.id === id ? { ...placement, column, row } : placement,
     ));
     setSelectedId(id);
-    setCopied(false);
+    setSaved(false);
   }
 
   function addItem(id: string) {
@@ -100,7 +148,7 @@ export default function LayoutEditorPage() {
     if (!open) return;
     setPlacements((current) => [...current, { id, ...open }]);
     setSelectedId(id);
-    setCopied(false);
+    setSaved(false);
   }
 
   function duplicateSelected() {
@@ -116,7 +164,7 @@ export default function LayoutEditorPage() {
     const id = nextId(placements);
     setPlacements((current) => [...current, { ...selected, ...open, id, itemId: sourceId }]);
     setSelectedId(id);
-    setCopied(false);
+    setSaved(false);
   }
 
   function resizeSelected(key: "columnSpan" | "rowSpan", delta: number) {
@@ -128,33 +176,89 @@ export default function LayoutEditorPage() {
     );
     if (!canPlace(selected.id, selected.column, selected.row, candidate)) return;
     setPlacements(candidate);
-    setCopied(false);
+    setSaved(false);
+  }
+
+  function changeTabColumns(nextColumns: number) {
+    if (nextColumns >= columns) {
+      setColumns(nextColumns);
+      setSaved(false);
+      return;
+    }
+    const arranged: GridPlacement[] = [];
+    for (const placement of [...placements].sort((a, b) => a.row - b.row || a.column - b.column)) {
+      const width = Math.min(placement.columnSpan ?? 1, nextColumns);
+      const height = placement.rowSpan ?? 1;
+      let position: { column: number; row: number } | null = null;
+      const fits = (column: number, row: number) => !arranged.some((other) =>
+        column < other.column + (other.columnSpan ?? 1) && column + width > other.column &&
+        row < other.row + (other.rowSpan ?? 1) && row + height > other.row,
+      );
+      if (placement.column + width <= nextColumns && fits(placement.column, placement.row)) {
+        position = { column: placement.column, row: placement.row };
+      } else {
+        for (let row = 0; position === null; row++) {
+          for (let column = 0; column <= nextColumns - width; column++) {
+            if (fits(column, row)) { position = { column, row }; break; }
+          }
+        }
+      }
+      arranged.push({ ...placement, ...(position ?? { column: placement.column, row: placement.row }), columnSpan: width });
+    }
+    setPlacements(arranged);
+    setColumns(nextColumns);
+    setSaved(false);
+  }
+
+  function changeTabRows(nextRows: number) {
+    setMinRows(Math.max(minOccupiedRows, nextRows));
+    setSaved(false);
   }
 
   function unplaceSelected() {
     if (!selected) return;
     setPlacements((current) => current.filter((placement) => placement.id !== selected.id));
     setSelectedId(null);
-    setCopied(false);
+    setSaved(false);
   }
 
-  async function copyLayout() {
+  function saveLayout() {
+    if (activeTab === "all") return;
     try {
-      await navigator.clipboard.writeText(layoutCode);
-      setCopied(true);
+      const next = readSavedLayouts();
+      next[activeTab] = { columns, minRows, placements };
+      window.localStorage.setItem(SAVED_TAB_LAYOUTS_KEY, JSON.stringify(next));
+      window.dispatchEvent(new Event("portfolio-layout-saved"));
+      setSaved(true);
     } catch {
-      const code = document.getElementById("layout-editor-code") as HTMLTextAreaElement | null;
-      code?.focus();
-      code?.select();
-      setCopied(false);
+      setSaved(false);
     }
   }
 
   function resetLayout() {
-    setPlacements(initialPlacements.map((placement) => ({ ...placement })));
-    setColumns(gridLayout.columns);
+    if (activeTab !== "all") {
+      const next = readSavedLayouts();
+      delete next[activeTab];
+      window.localStorage.setItem(SAVED_TAB_LAYOUTS_KEY, JSON.stringify(next));
+      window.dispatchEvent(new Event("portfolio-layout-saved"));
+    }
+    setPlacements(initialLayoutForTab(activeTab));
+    const settings = initialSettingsForTab(activeTab);
+    setColumns(settings.columns);
+    setMinRows(settings.minRows);
     setSelectedId(null);
-    setCopied(false);
+    setSaved(false);
+  }
+
+  function changeTab(tab: EditableTab) {
+    setActiveTab(tab);
+    setPlacements(initialLayoutForTab(tab));
+    const settings = initialSettingsForTab(tab);
+    setColumns(settings.columns);
+    setMinRows(settings.minRows);
+    setSelectedId(null);
+    setDraggedId(null);
+    setSaved(false);
   }
 
   const slots = Array.from({ length: columns * rows }, (_, index) => ({
@@ -168,7 +272,7 @@ export default function LayoutEditorPage() {
         <div>
           <p className="layout-editor__eyebrow">RYUGEN / PROFILE SITE TOOLS</p>
           <h1>Grid Layout Editor</h1>
-          <p className="layout-editor__description">作品をドラッグして、展示の並びとサイズを調整します。</p>
+          <p className="layout-editor__description">タブを切り替えて、作品の並びとサイズを調整します。</p>
         </div>
         <div className="layout-editor__header-actions">
           <button type="button" className="layout-editor__button layout-editor__button--quiet" onClick={resetLayout}>初期配置に戻す</button>
@@ -178,17 +282,32 @@ export default function LayoutEditorPage() {
 
       <section className="layout-editor__workspace">
         <div className="layout-editor__board-panel">
+          <nav className="layout-editor__tab-picker" aria-label="編集するタブ">
+            {EDITABLE_TABS.map((tab) => (
+              <button key={tab.id} type="button" className={activeTab === tab.id ? "is-active" : ""} aria-pressed={activeTab === tab.id} onClick={() => changeTab(tab.id)}>{tab.label}</button>
+            ))}
+          </nav>
           <div className="layout-editor__board-toolbar">
             <div>
               <span className="layout-editor__eyebrow">EXHIBITION CANVAS</span>
-              <p>{placements.length} items <span>/</span> {columns} columns</p>
+              <p>{placements.length} items <span>/</span> {columns} 列 × {rows} 行</p>
             </div>
-            <div className="layout-editor__column-control">
+            {activeTab === "all" && <div className="layout-editor__column-control">
               <span>列数</span>
               <button type="button" aria-label="列数を減らす" onClick={() => setColumns((value) => Math.max(minColumns, value - 1))} disabled={columns <= minColumns}>−</button>
               <strong>{columns}</strong>
               <button type="button" aria-label="列数を増やす" onClick={() => setColumns((value) => value + 1)}>＋</button>
-            </div>
+            </div>}
+            {activeTab !== "all" && <div className="layout-editor__column-control">
+              <span>列数</span>
+              <button type="button" aria-label="列数を減らす" onClick={() => changeTabColumns(Math.max(1, columns - 1))} disabled={columns <= 1}>−</button>
+              <strong>{columns}</strong>
+              <button type="button" aria-label="列数を増やす" onClick={() => changeTabColumns(columns + 1)}>＋</button>
+              <span>行数</span>
+              <button type="button" aria-label="行数を減らす" onClick={() => changeTabRows(minRows - 1)} disabled={minRows <= minOccupiedRows}>−</button>
+              <strong>{rows}</strong>
+              <button type="button" aria-label="行数を増やす" onClick={() => changeTabRows(rows + 1)}>＋</button>
+            </div>}
           </div>
 
           <div className="layout-editor__scroll">
@@ -311,11 +430,10 @@ export default function LayoutEditorPage() {
 
           <section className="layout-editor__card layout-editor__export-card">
             <div className="layout-editor__export-heading">
-              <div><p className="layout-editor__eyebrow">SAVE LAYOUT</p><h2>配置コード</h2></div>
-              <button type="button" className="layout-editor__copy-button" onClick={copyLayout}>{copied ? "コピー済み" : "コードをコピー"}</button>
+              <div><p className="layout-editor__eyebrow">SAVE LAYOUT</p><h2>配置を保存</h2></div>
+              <button type="button" className="layout-editor__copy-button" onClick={saveLayout} disabled={activeTab === "all"}>{saved ? "保存しました" : "このタブに保存"}</button>
             </div>
-            <p className="layout-editor__export-help">コピーしたコードを <code>app/data.tsx</code> の <code>gridLayout</code> に反映してください。</p>
-            <textarea id="layout-editor-code" readOnly value={layoutCode} aria-label="グリッド配置コード" onFocus={(event) => event.currentTarget.select()} />
+            <p className="layout-editor__export-help">{activeTab === "all" ? "メイン画面の配置はこのエディタから保存できません。各タブの配置は、保存するとこのブラウザーのポートフォリオに反映されます。" : "保存すると、このタブの配置がポートフォリオに反映されます。"}</p>
           </section>
         </aside>
       </section>

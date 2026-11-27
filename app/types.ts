@@ -10,6 +10,8 @@ export type ProjectItem = {
   tags: { label: string; color: string }[];
   category: string;
   link: string;
+  blenderTabOnly?: boolean;
+  photoTabOnly?: boolean;
 };
 
 export type SocialLinkItem = {

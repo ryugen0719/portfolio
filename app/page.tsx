@@ -35,6 +35,8 @@ type VisibleCell = {
 };
 
 type GridCategory = "all" | "blender" | "photography" | "scratch" | "links" | "profile";
+type UserTabLayouts = Partial<Record<Exclude<GridCategory, "all">, { columns: number; minRows: number; placements: import("./types").GridPlacement[] }>>;
+const USER_TAB_LAYOUTS_KEY = "portfolio-tab-layouts-v1";
 type CategoryTransitionPhase = "idle" | "exit" | "blank" | "enter";
 const GRID_CATEGORIES: { id: GridCategory; label: string }[] = [
   { id: "all", label: "すべて" },
@@ -106,14 +108,20 @@ function buildMobileItems(category: GridCategory): GridItem[] {
   }
   if (category === "photography") return [brand, ...projects.filter((item) => item.category === "Photography")];
   if (category === "scratch") return [brand, ...projects.filter((item) => item.category === "Scratch")];
-  if (category === "links") return [brand, ...socialLinks];
+  if (category === "links") return [brand, ...projects.filter((item) => item.category === "Web"), ...socialLinks];
   if (category === "profile") return [brand, ...profileItems, ...closingItems];
 
-  return [brand, ...profileItems, ...projects, ...socialLinks, ...closingItems];
+  return [
+    brand,
+    ...profileItems,
+    ...projects.filter((item) => !item.blenderTabOnly && !item.photoTabOnly && item.category !== "Web"),
+    ...socialLinks,
+    ...closingItems,
+  ];
 }
 
-function buildFilteredGrid(category: GridCategory) {
-  if (category === "all") return { items: gridItems, rows: ROWS, contentRows: ROWS };
+function buildFilteredGrid(category: GridCategory, userLayouts?: UserTabLayouts) {
+  if (category === "all") return { items: gridItems, rows: ROWS, columns: COLS, contentRows: ROWS };
 
   const candidates = gridItems.filter((tile): tile is GridTile => {
     if (!tile) return false;
@@ -123,9 +131,90 @@ function buildFilteredGrid(category: GridCategory) {
     if (category === "blender") return item.type === "project" && item.tags.some((tag) => tag.label === "Blender");
     if (category === "photography") return item.type === "project" && item.category === "Photography";
     if (category === "scratch") return item.type === "project" && item.category === "Scratch";
-    if (category === "links") return item.type === "socialLink";
+    if (category === "links") return item.type === "socialLink" || (item.type === "project" && item.category === "Web");
     return item.type !== "project" && item.type !== "socialLink";
   });
+
+  if (category === "links") {
+    const includedIds = new Set(candidates.map(({ item }) => item.type === "project" || item.type === "socialLink" ? item.id : null));
+    candidates.push(
+      ...projects
+        .filter((project) => project.category === "Web" && !includedIds.has(project.id))
+        .map((item) => ({ item, columnSpan: 1, rowSpan: 1 })),
+    );
+  }
+
+  if (category === "blender") {
+    const placedProjectIds = new Set(candidates.map(({ item }) => item.type === "project" ? item.id : null));
+    candidates.push(
+      ...projects
+        .filter((project) => project.blenderTabOnly && !placedProjectIds.has(project.id))
+        .map((item) => ({ item, columnSpan: 1, rowSpan: 1 })),
+    );
+  }
+
+  if (category === "photography") {
+    const placedProjectIds = new Set(candidates.map(({ item }) => item.type === "project" ? item.id : null));
+    candidates.push(
+      ...projects
+        .filter((project) => project.photoTabOnly && !placedProjectIds.has(project.id))
+        .map((item) => ({ item, columnSpan: 1, rowSpan: 1 })),
+    );
+  }
+
+  const userLayout = userLayouts?.[category];
+  const savedLayout = userLayout ?? gridLayout.tabs[category];
+  if (savedLayout) {
+    const layoutColumns = userLayout?.columns ?? savedLayout.columns;
+    const candidateIds = new Set(candidates.map(({ item }) => item.type === "project" || item.type === "socialLink" ? item.id : item.type));
+    for (const placement of savedLayout.placements) {
+      const itemId = placement.itemId ?? placement.id;
+      const item = itemsRegistry[itemId];
+      if (item && !candidateIds.has(itemId)) candidates.push({ item, columnSpan: 1, rowSpan: 1 });
+    }
+    const byId = new Map(candidates.map((tile) => [tile.item.type === "project" || tile.item.type === "socialLink" ? tile.item.id : tile.item.type, tile]));
+    const placements = savedLayout.placements.flatMap((placement) => {
+      const tile = byId.get(placement.itemId ?? placement.id);
+      if (!tile) return [];
+      return [{
+        tile,
+        column: placement.column,
+        row: placement.row,
+        columnSpan: placement.columnSpan ?? (userLayout ? 1 : tile.columnSpan),
+        rowSpan: placement.rowSpan ?? (userLayout ? 1 : tile.rowSpan),
+      }];
+    });
+    if (category === "links") {
+      const placedIds = new Set(placements.map(({ tile }) => tile.item.type === "project" || tile.item.type === "socialLink" ? tile.item.id : null));
+      const occupied = new Set<number>();
+      for (const placement of placements) {
+        for (let row = placement.row; row < placement.row + placement.rowSpan; row++) {
+          for (let column = placement.column; column < placement.column + placement.columnSpan; column++) {
+            occupied.add(row * layoutColumns + column);
+          }
+        }
+      }
+      for (const tile of candidates.filter(({ item }) => item.type === "project" && item.category === "Web" && !placedIds.has(item.id))) {
+        let row = 0;
+        let column = 0;
+        while (occupied.has(row * layoutColumns + column)) {
+          column++;
+          if (column >= layoutColumns) {
+            column = 0;
+            row++;
+          }
+        }
+        placements.push({ tile, column, row, columnSpan: 1, rowSpan: 1 });
+        occupied.add(row * layoutColumns + column);
+      }
+    }
+    const rows = Math.max(savedLayout.minRows, ...placements.map((placement) => placement.row + placement.rowSpan));
+    const items: Array<GridTile | null> = Array(layoutColumns * rows).fill(null);
+    for (const placement of placements) {
+      if (placement.column < layoutColumns && placement.row >= 0) items[placement.row * layoutColumns + placement.column] = { item: placement.tile.item, columnSpan: placement.columnSpan, rowSpan: placement.rowSpan };
+    }
+    return { items, rows, columns: layoutColumns, contentRows: rows };
+  }
 
   const occupied = new Set<number>();
   const placements: { tile: GridTile; column: number; row: number }[] = [];
@@ -190,7 +279,7 @@ function buildFilteredGrid(category: GridCategory) {
   const rows = Math.max(gridLayout.minRows, contentRows);
   const items: Array<GridTile | null> = Array(COLS * rows).fill(null);
   for (const placement of placements) items[placement.row * COLS + placement.column] = placement.tile;
-  return { items, rows, contentRows };
+  return { items, rows, columns: COLS, contentRows };
 }
 
 const GRID_CATEGORY_COUNTS = Object.fromEntries(
@@ -397,6 +486,7 @@ export default function PortfolioPage() {
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [audioAnalyser, setAudioAnalyser] = useState<AnalyserNode | null>(null);
   const [activeCategory, setActiveCategory] = useState<GridCategory>("all");
+  const [userTabLayouts, setUserTabLayouts] = useState<UserTabLayouts>({});
   const [isMobileViewport, setIsMobileViewport] = useState(false);
   const [showMobileList, setShowMobileList] = useState(false);
   const [displayCategory, setDisplayCategory] = useState<GridCategory>("all");
@@ -412,9 +502,27 @@ export default function PortfolioPage() {
   const starfallTimerRef = useRef<number | null>(null);
   const visibleCellsRef = useRef<VisibleCell[]>([]);
   const pendingCategoryRef = useRef<GridCategory>("all");
-  const filteredGrid = useMemo(() => buildFilteredGrid(displayCategory), [displayCategory]);
+  const filteredGrid = useMemo(() => buildFilteredGrid(displayCategory, userTabLayouts), [displayCategory, userTabLayouts]);
   const mobileItems = useMemo(() => buildMobileItems(displayCategory), [displayCategory]);
   const isMobile = isMobileViewport && showMobileList;
+
+  useEffect(() => {
+    const loadSavedLayouts = () => {
+      try {
+        const saved = window.localStorage.getItem(USER_TAB_LAYOUTS_KEY);
+        setUserTabLayouts(saved ? JSON.parse(saved) as UserTabLayouts : {});
+      } catch {
+        setUserTabLayouts({});
+      }
+    };
+    loadSavedLayouts();
+    window.addEventListener("portfolio-layout-saved", loadSavedLayouts);
+    window.addEventListener("storage", loadSavedLayouts);
+    return () => {
+      window.removeEventListener("portfolio-layout-saved", loadSavedLayouts);
+      window.removeEventListener("storage", loadSavedLayouts);
+    };
+  }, []);
 
   const toggleSpotlightMode = useCallback(() => {
     const sound = switchSoundRef.current;
@@ -997,9 +1105,9 @@ export default function PortfolioPage() {
 
   for (let row = startRow; row <= endRow; row++) {
     for (let col = startCol; col <= endCol; col++) {
-      const wCol = mod(col, COLS);
+      const wCol = mod(col, filteredGrid.columns);
       const wRow = mod(row, filteredGrid.rows);
-      const idx = wRow * COLS + wCol;
+      const idx = wRow * filteredGrid.columns + wCol;
       if (idx >= filteredGrid.items.length) continue;
       
       const tile = filteredGrid.items[idx];
@@ -1039,6 +1147,41 @@ export default function PortfolioPage() {
 
   return (
     <>
+      {/* Static semantic summary rendered during SSR for crawlers, screen readers, and web-filtering classifiers */}
+      <section className="sr-only" aria-label="Ryugen ポートフォリオ概要">
+        <h2>Ryugen — クリエイティブ・ポートフォリオ（3DCG・写真・プログラミング）</h2>
+        <p>
+          Ryugen（16歳）の公式ポートフォリオサイトです。Blenderを用いた3DCGアート・モデリング作品、
+          風景や花を中心とした写真作品、ScratchやPythonによるプログラミング学習の成果、
+          および個人開発した実用Webツールを展示しています。
+        </p>
+        <h3>主な制作カテゴリー</h3>
+        <ul>
+          <li>Blender 3DCG・モデリング・抽象表現・ライティング作品</li>
+          <li>写真作品（風景・自然・建築・スナップ）</li>
+          <li>プログラミング学習作品（Scratch・Python / AtCoder）</li>
+          <li>Webツール（画像圧縮「suu.」、歴史年表「ChronoNote」、ポモドーロタイマー「PomoBall」※リンクタブ掲載）</li>
+        </ul>
+        <h3>掲載作品一覧</h3>
+        <ul>
+          {projects.map((project) => (
+            <li key={project.id}>
+              {project.title}（{project.category}）: {project.description}
+            </li>
+          ))}
+        </ul>
+        <h3>外部プロフィール・活動リンク</h3>
+        <ul>
+          {socialLinks.map((link) => (
+            <li key={link.id}>
+              <a href={link.url} rel="noopener noreferrer">
+                {link.name} ({link.handle})
+              </a>
+            </li>
+          ))}
+        </ul>
+      </section>
+
       <GalleryCursor />
       {/* Loading Screen */}
       <div className={`loading-screen ${isLoaded ? "is-hidden" : ""}`}>
@@ -1110,7 +1253,7 @@ export default function PortfolioPage() {
             <span className="canvas-label__muted">ABOUT ME / CREATIVE WORK</span>
           </div>}
           {!isMobile && <div className="canvas-label canvas-label--right">
-            <span className="canvas-label__muted">GAMES / 3D / WEB APPS</span>
+            <span className="canvas-label__muted">3D / PHOTO / PROGRAMMING</span>
             <span className="canvas-label__rule" />
           </div>}
 
