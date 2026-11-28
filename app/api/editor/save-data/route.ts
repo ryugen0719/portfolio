@@ -7,6 +7,7 @@ type TabLayoutConfig = {
   columns: number;
   minRows: number;
   placements: GridPlacement[];
+  excludedIds?: string[];
 };
 
 type SavePayload = {
@@ -61,19 +62,23 @@ function formatPlacement(placement: GridPlacement, indent = "    "): string {
 }
 
 function formatTabs(tabs: Partial<Record<TabKey, TabLayoutConfig>> | undefined): string {
+  const typeCast = 'as Partial<Record<"blender" | "photography" | "scratch" | "links" | "profile", { columns: number; minRows: number; placements: GridPlacement[]; excludedIds?: string[] }>>';
   const entries = Object.entries(tabs ?? {}).filter(([, value]) => Boolean(value));
   if (entries.length === 0) {
-    return 'tabs: {} as Partial<Record<"blender" | "photography" | "scratch" | "links" | "profile", { columns: number; minRows: number; placements: GridPlacement[] }>>,';
+    return `tabs: {} ${typeCast},`;
   }
   const body = entries
     .map(([key, cfg]) => {
       if (!cfg) return "";
       const placements = cfg.placements.map((p) => formatPlacement(p, "      ")).join("\n");
-      return `    ${key}: {\n      columns: ${cfg.columns},\n      minRows: ${cfg.minRows},\n      placements: [\n${placements}\n      ],\n    },`;
+      const excludedLine = cfg.excludedIds?.length
+        ? `\n      excludedIds: ${JSON.stringify(cfg.excludedIds)},`
+        : "";
+      return `    ${key}: {\n      columns: ${cfg.columns},\n      minRows: ${cfg.minRows},${excludedLine}\n      placements: [\n${placements}\n      ],\n    },`;
     })
     .filter(Boolean)
     .join("\n");
-  return `tabs: {\n${body}\n  } as Partial<Record<"blender" | "photography" | "scratch" | "links" | "profile", { columns: number; minRows: number; placements: GridPlacement[] }>>,`;
+  return `tabs: {\n${body}\n  } ${typeCast},`;
 }
 
 export async function POST(request: Request) {
@@ -117,7 +122,7 @@ export async function POST(request: Request) {
       "  columns: number;",
       "  minRows: number;",
       "  autoFlow: string[];",
-      '  tabs: Partial<Record<"blender" | "photography" | "scratch" | "links" | "profile", { columns: number; minRows: number; placements: GridPlacement[] }>>;',
+      '  tabs: Partial<Record<"blender" | "photography" | "scratch" | "links" | "profile", { columns: number; minRows: number; placements: GridPlacement[]; excludedIds?: string[] }>>;',
       "  placements: GridPlacement[];",
       "};",
     ].join("\n");

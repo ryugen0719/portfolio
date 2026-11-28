@@ -6,6 +6,12 @@ import Script from "next/script";
 import { GridItem, ProjectItem } from "./types";
 import { gridLayout, itemsRegistry, projects, socialLinks } from "./data";
 import { resolveGridPlacements } from "./grid-layout";
+import {
+  resolveSubCategoryLayout,
+  type GridCategory,
+  type GridTile,
+  type UserTabLayouts,
+} from "./tab-layout";
 import { CellContent, ProjectLightbox } from "./components/InfoBlocks";
 import {
   beginCanvasPointer,
@@ -18,11 +24,6 @@ import {
 /* ════════════════════════════════════════════
    Grid Generation Logic
    ════════════════════════════════════════════ */
-type GridTile = {
-  item: GridItem;
-  columnSpan: number;
-  rowSpan: number;
-};
 type VisibleCell = {
   key: string;
   item: GridItem;
@@ -33,12 +34,11 @@ type VisibleCell = {
   blur: number;
   brightness: number;
   opacity: number;
+  delayMs: number;
 };
 
-type GridCategory = "all" | "blender" | "photography" | "scratch" | "links" | "profile";
-type UserTabLayouts = Partial<Record<Exclude<GridCategory, "all">, { columns: number; minRows: number; placements: import("./types").GridPlacement[] }>>;
 const USER_TAB_LAYOUTS_KEY = "portfolio-tab-layouts-v1";
-type CategoryTransitionPhase = "idle" | "exit" | "blank" | "enter";
+type CategoryTransitionPhase = "idle" | "transitioning";
 const GRID_CATEGORIES: { id: GridCategory; label: string }[] = [
   { id: "all", label: "すべて" },
   { id: "blender", label: "Blender" },
@@ -124,177 +124,25 @@ function buildMobileItems(category: GridCategory): GridItem[] {
 function buildFilteredGrid(category: GridCategory, userLayouts?: UserTabLayouts) {
   if (category === "all") return { items: gridItems, rows: ROWS, columns: COLS, contentRows: ROWS };
 
-  const candidates = gridItems.filter((tile): tile is GridTile => {
-    if (!tile) return false;
-    const { item } = tile;
-    if (item.type === "brand") return true;
-    if (item.type === "spacer") return false;
-    if (category === "blender") return item.type === "project" && item.tags.some((tag) => tag.label === "Blender");
-    if (category === "photography") return item.type === "project" && item.category === "Photography";
-    if (category === "scratch") return item.type === "project" && item.category === "Scratch";
-    if (category === "links") return item.type === "socialLink" || (item.type === "project" && item.category === "Web");
-    return item.type !== "project" && item.type !== "socialLink";
+  const savedLayout = userLayouts?.[category] ?? gridLayout.tabs[category];
+  const resolved = resolveSubCategoryLayout({
+    category,
+    mainColumns: COLS,
+    mainMinRows: gridLayout.minRows,
+    mainPlacements: resolvedPlacements,
+    registry: itemsRegistry,
+    allProjects: projects,
+    savedLayout,
   });
 
-  if (category === "links") {
-    const includedIds = new Set(candidates.map(({ item }) => item.type === "project" || item.type === "socialLink" ? item.id : null));
-    candidates.push(
-      ...projects
-        .filter((project) => project.category === "Web" && !includedIds.has(project.id))
-        .map((item) => ({ item, columnSpan: 1, rowSpan: 1 })),
-    );
-  }
-
-  if (category === "blender") {
-    const placedProjectIds = new Set(candidates.map(({ item }) => item.type === "project" ? item.id : null));
-    candidates.push(
-      ...projects
-        .filter((project) => project.blenderTabOnly && !placedProjectIds.has(project.id))
-        .map((item) => ({ item, columnSpan: 1, rowSpan: 1 })),
-    );
-  }
-
-  if (category === "photography") {
-    const placedProjectIds = new Set(candidates.map(({ item }) => item.type === "project" ? item.id : null));
-    candidates.push(
-      ...projects
-        .filter((project) => project.photoTabOnly && !placedProjectIds.has(project.id))
-        .map((item) => ({ item, columnSpan: 1, rowSpan: 1 })),
-    );
-  }
-
-  if (category === "scratch") {
-    const placedProjectIds = new Set(candidates.map(({ item }) => item.type === "project" ? item.id : null));
-    candidates.push(
-      ...projects
-        .filter((project) => project.scratchTabOnly && !placedProjectIds.has(project.id))
-        .map((item) => ({ item, columnSpan: 1, rowSpan: 1 })),
-    );
-  }
-
-  const userLayout = userLayouts?.[category];
-  const savedLayout = userLayout ?? gridLayout.tabs[category];
-  if (savedLayout) {
-    const layoutColumns = userLayout?.columns ?? savedLayout.columns;
-    const candidateIds = new Set(candidates.map(({ item }) => item.type === "project" || item.type === "socialLink" ? item.id : item.type));
-    for (const placement of savedLayout.placements) {
-      const itemId = placement.itemId ?? placement.id;
-      const item = itemsRegistry[itemId];
-      if (item && !candidateIds.has(itemId)) candidates.push({ item, columnSpan: 1, rowSpan: 1 });
-    }
-    const byId = new Map(candidates.map((tile) => [tile.item.type === "project" || tile.item.type === "socialLink" ? tile.item.id : tile.item.type, tile]));
-    const placements = savedLayout.placements.flatMap((placement) => {
-      const tile = byId.get(placement.itemId ?? placement.id);
-      if (!tile) return [];
-      return [{
-        tile,
-        column: placement.column,
-        row: placement.row,
-        columnSpan: placement.columnSpan ?? (userLayout ? 1 : tile.columnSpan),
-        rowSpan: placement.rowSpan ?? (userLayout ? 1 : tile.rowSpan),
-      }];
-    });
-    if (category === "links" || category === "scratch" || category === "blender" || category === "photography") {
-      const placedIds = new Set(placements.map(({ tile }) => tile.item.type === "project" || tile.item.type === "socialLink" ? tile.item.id : null));
-      const occupied = new Set<number>();
-      for (const placement of placements) {
-        for (let row = placement.row; row < placement.row + placement.rowSpan; row++) {
-          for (let column = placement.column; column < placement.column + placement.columnSpan; column++) {
-            occupied.add(row * layoutColumns + column);
-          }
-        }
-      }
-      for (const tile of candidates.filter(({ item }) => item.type === "project" && !placedIds.has(item.id))) {
-        let row = 0;
-        let column = 0;
-        while (occupied.has(row * layoutColumns + column)) {
-          column++;
-          if (column >= layoutColumns) {
-            column = 0;
-            row++;
-          }
-        }
-        placements.push({ tile, column, row, columnSpan: 1, rowSpan: 1 });
-        occupied.add(row * layoutColumns + column);
-      }
-    }
-    const rows = Math.max(savedLayout.minRows, ...placements.map((placement) => placement.row + placement.rowSpan));
-    const items: Array<GridTile | null> = Array(layoutColumns * rows).fill(null);
-    for (const placement of placements) {
-      if (placement.column < layoutColumns && placement.row >= 0) items[placement.row * layoutColumns + placement.column] = { item: placement.tile.item, columnSpan: placement.columnSpan, rowSpan: placement.rowSpan };
-    }
-    return { items, rows, columns: layoutColumns, contentRows: rows };
-  }
-
-  const occupied = new Set<number>();
-  const placements: { tile: GridTile; column: number; row: number }[] = [];
-  const brandPlacement = resolvedPlacements.find(({ id }) => id === "brand");
-  const brandTile = candidates.find(({ item }) => item.type === "brand");
-  let contentRows = 1;
-
-  if (brandPlacement && brandTile) {
-    const columnSpan = brandTile.columnSpan;
-    const rowSpan = brandTile.rowSpan;
-    placements.push({ tile: brandTile, column: brandPlacement.column, row: brandPlacement.row });
-    for (let row = brandPlacement.row; row < brandPlacement.row + rowSpan; row++) {
-      for (let column = brandPlacement.column; column < brandPlacement.column + columnSpan; column++) {
-        occupied.add(row * COLS + column);
-      }
-    }
-    contentRows = brandPlacement.row + rowSpan;
-  }
-
-  for (const tile of candidates) {
-    if (tile.item.type === "brand") continue;
-    let bestPosition: { column: number; row: number; score: number } | null = null;
-    const brandColumn = brandPlacement?.column ?? Math.floor(COLS / 2);
-    const brandRow = brandPlacement?.row ?? 0;
-    const brandColumnSpan = brandTile?.columnSpan ?? 1;
-    const brandRowSpan = brandTile?.rowSpan ?? 1;
-    const brandCenterColumn = brandColumn + brandColumnSpan / 2;
-    const brandCenterRow = brandRow + brandRowSpan / 2;
-    const searchRows = Math.max(gridLayout.minRows, brandRow + candidates.length * 2 + 1);
-
-    for (let row = 0; row < searchRows; row++) {
-      for (let column = 0; column <= COLS - tile.columnSpan; column++) {
-        let fits = true;
-        for (let y = row; y < row + tile.rowSpan && fits; y++) {
-          for (let x = column; x < column + tile.columnSpan; x++) {
-            if (occupied.has(y * COLS + x)) {
-              fits = false;
-              break;
-            }
-          }
-        }
-        if (!fits) continue;
-
-        const gapColumn = Math.max(0, brandColumn - (column + tile.columnSpan), column - (brandColumn + brandColumnSpan));
-        const gapRow = Math.max(0, brandRow - (row + tile.rowSpan), row - (brandRow + brandRowSpan));
-        const centerColumn = column + tile.columnSpan / 2;
-        const centerRow = row + tile.rowSpan / 2;
-        const centerDistance = Math.hypot(centerColumn - brandCenterColumn, centerRow - brandCenterRow);
-        const score = (gapColumn + gapRow) * 100 + centerDistance;
-        if (!bestPosition || score < bestPosition.score) bestPosition = { column, row, score };
-      }
-    }
-
-    if (!bestPosition) continue;
-    placements.push({ tile, column: bestPosition.column, row: bestPosition.row });
-    for (let y = bestPosition.row; y < bestPosition.row + tile.rowSpan; y++) {
-      for (let x = bestPosition.column; x < bestPosition.column + tile.columnSpan; x++) occupied.add(y * COLS + x);
-    }
-    contentRows = Math.max(contentRows, bestPosition.row + tile.rowSpan);
-  }
-
-  const rows = Math.max(gridLayout.minRows, contentRows);
-  const items: Array<GridTile | null> = Array(COLS * rows).fill(null);
-  for (const placement of placements) items[placement.row * COLS + placement.column] = placement.tile;
-  return { items, rows, columns: COLS, contentRows };
+  return {
+    items: resolved.items,
+    rows: resolved.rows,
+    columns: resolved.columns,
+    contentRows: resolved.rows,
+  };
 }
 
-const GRID_CATEGORY_COUNTS = Object.fromEntries(
-  GRID_CATEGORIES.map(({ id }) => [id, buildFilteredGrid(id).items.filter(Boolean).length]),
-) as Record<GridCategory, number>;
 const MOBILE_CATEGORY_COUNTS = Object.fromEntries(
   GRID_CATEGORIES.map(({ id }) => [id, buildMobileItems(id).length]),
 ) as Record<GridCategory, number>;
@@ -314,9 +162,7 @@ const WHEEL_SPEED = 1.2;
 const MIN_CANVAS_ZOOM = 0.55;
 const MAX_CANVAS_ZOOM = 1.75;
 const WHEEL_ZOOM_SPEED = 0.002;
-const CATEGORY_EXIT_MS = 420;
-const CATEGORY_BLANK_MS = 60;
-const CATEGORY_ENTER_MS = 520;
+const CATEGORY_TRANSITION_MS = 1040;
 
 function getBrandCameraTarget(viewportWidth: number, viewportHeight: number) {
   const placement = gridLayout.placements.find(({ id }) => id === "brand");
@@ -490,7 +336,7 @@ export default function PortfolioPage() {
   /* ── State ── */
   const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
   const [isLoaded, setIsLoaded] = useState(false);
-  const [cameraState, setCameraState] = useState({ x: 0, y: 0, zoom: 1 });
+  const [cameraState, setCameraState] = useState({ x: 0, y: 0, zoom: 1, tiltX: 0, tiltY: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [hintVisible, setHintVisible] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(false);
@@ -513,6 +359,13 @@ export default function PortfolioPage() {
   const visibleCellsRef = useRef<VisibleCell[]>([]);
   const pendingCategoryRef = useRef<GridCategory>("all");
   const filteredGrid = useMemo(() => buildFilteredGrid(displayCategory, userTabLayouts), [displayCategory, userTabLayouts]);
+  const gridCategoryCounts = useMemo(
+    () =>
+      Object.fromEntries(
+        GRID_CATEGORIES.map(({ id }) => [id, buildFilteredGrid(id, userTabLayouts).items.filter(Boolean).length]),
+      ) as Record<GridCategory, number>,
+    [userTabLayouts],
+  );
   const mobileItems = useMemo(() => buildMobileItems(displayCategory), [displayCategory]);
   const isMobile = isMobileViewport && showMobileList;
 
@@ -621,7 +474,15 @@ export default function PortfolioPage() {
   const brandTapRef = useRef({ count: 0, lastAt: 0 });
 
   const syncCameraState = useCallback(() => {
-    setCameraState({ x: cameraRef.current.x, y: cameraRef.current.y, zoom: zoomRef.current });
+    const clampedTiltY = Math.max(-3.6, Math.min(3.6, velRef.current.x * 0.14));
+    const clampedTiltX = Math.max(-3.6, Math.min(3.6, -velRef.current.y * 0.14));
+    setCameraState({
+      x: cameraRef.current.x,
+      y: cameraRef.current.y,
+      zoom: zoomRef.current,
+      tiltX: Math.abs(clampedTiltX) < 0.08 ? 0 : clampedTiltX,
+      tiltY: Math.abs(clampedTiltY) < 0.08 ? 0 : clampedTiltY,
+    });
   }, []);
 
   useEffect(() => {
@@ -658,7 +519,16 @@ export default function PortfolioPage() {
       }
     }, alreadySeen ? 0 : 650);
 
+    // Pause ambient animations when the tab is hidden to save CPU/GPU.
+    const onVisibilityChange = () => {
+      document.body.classList.toggle("is-page-hidden", document.hidden);
+    };
+    onVisibilityChange();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.body.classList.remove("is-page-hidden");
       window.removeEventListener("resize", update);
       clearTimeout(loadingTimer);
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -870,6 +740,7 @@ export default function PortfolioPage() {
       return;
     }
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      zoomRef.current = 1;
       setDisplayCategory(category);
       setOutgoingCells(null);
       setCategoryTransitionPhase("idle");
@@ -877,32 +748,18 @@ export default function PortfolioPage() {
       return;
     }
 
-    const beginEntering = () => {
-      setCategoryTransitionPhase("enter");
-      categoryTransitionTimerRef.current = window.setTimeout(() => {
-        setCategoryTransitionPhase("idle");
-        categoryTransitionTimerRef.current = null;
-      }, CATEGORY_ENTER_MS);
-    };
-
-    if (categoryTransitionPhase === "blank") {
-      setDisplayCategory(category);
-      categoryTransitionTimerRef.current = window.setTimeout(beginEntering, CATEGORY_BLANK_MS);
-      return;
-    }
-
-    if (categoryTransitionPhase !== "exit") {
-      setOutgoingCells(visibleCellsRef.current.map((cell) => ({ ...cell })));
-    }
-    setCategoryTransitionPhase("exit");
+    // Simultaneous cross-fade with radial stagger from viewport center (no blank black gap).
+    setOutgoingCells(visibleCellsRef.current.map((cell) => ({ ...cell })));
+    zoomRef.current = 1;
+    setDisplayCategory(category);
+    setCategoryTransitionPhase("transitioning");
     setCategoryTransitionRun((run) => run + 1);
     categoryTransitionTimerRef.current = window.setTimeout(() => {
       setOutgoingCells(null);
-      setDisplayCategory(pendingCategoryRef.current);
-      setCategoryTransitionPhase("blank");
-      categoryTransitionTimerRef.current = window.setTimeout(beginEntering, CATEGORY_BLANK_MS);
-    }, CATEGORY_EXIT_MS);
-  }, [activeCategory, categoryTransitionPhase, isMobile, playUiSound]);
+      setCategoryTransitionPhase("idle");
+      categoryTransitionTimerRef.current = null;
+    }, CATEGORY_TRANSITION_MS);
+  }, [activeCategory, isMobile, playUiSound]);
 
   /* ── Momentum animation ── */
   const startMomentum = useCallback((friction: number) => {
@@ -918,6 +775,7 @@ export default function PortfolioPage() {
       ) {
         velRef.current = { x: 0, y: 0 };
         rafRef.current = null;
+        syncCameraState();
         return;
       }
 
@@ -1112,17 +970,48 @@ export default function PortfolioPage() {
     }
   }, [isMobileViewport, startMomentum]);
 
-  const resetCamera = useCallback(() => {
-    playUiSound();
+  const animateCameraTo = useCallback((targetX: number, targetY: number, targetZoom: number) => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
     velRef.current = { x: 0, y: 0 };
-    zoomRef.current = 1;
-    cameraRef.current = getBrandCameraTarget(vpSize.w, vpSize.h);
-    syncCameraState();
-  }, [playUiSound, syncCameraState, vpSize.h, vpSize.w]);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      cameraRef.current = { x: targetX, y: targetY };
+      zoomRef.current = targetZoom;
+      syncCameraState();
+      return;
+    }
+    const startX = cameraRef.current.x;
+    const startY = cameraRef.current.y;
+    const startZoom = zoomRef.current;
+    const duration = 480;
+    let startTime = 0;
+
+    const step = (time: number) => {
+      if (!startTime) startTime = time;
+      const t = Math.min(1, (time - startTime) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      cameraRef.current = {
+        x: startX + (targetX - startX) * eased,
+        y: startY + (targetY - startY) * eased,
+      };
+      zoomRef.current = startZoom + (targetZoom - startZoom) * eased;
+      syncCameraState();
+      if (t < 1) {
+        rafRef.current = requestAnimationFrame(step);
+      } else {
+        rafRef.current = null;
+      }
+    };
+    rafRef.current = requestAnimationFrame(step);
+  }, [syncCameraState]);
+
+  const resetCamera = useCallback(() => {
+    playUiSound();
+    const target = getBrandCameraTarget(vpSize.w, vpSize.h);
+    animateCameraTo(target.x, target.y, 1);
+  }, [animateCameraTo, playUiSound, vpSize.h, vpSize.w]);
 
   const resetZoom = useCallback(() => {
     playUiSound();
@@ -1136,10 +1025,8 @@ export default function PortfolioPage() {
       minZoom: MIN_CANVAS_ZOOM,
       maxZoom: MAX_CANVAS_ZOOM,
     });
-    zoomRef.current = transform.zoom;
-    cameraRef.current = transform.camera;
-    syncCameraState();
-  }, [playUiSound, syncCameraState, vpSize.h, vpSize.w]);
+    animateCameraTo(transform.camera.x, transform.camera.y, transform.zoom);
+  }, [animateCameraTo, playUiSound, vpSize.h, vpSize.w]);
 
   const categoryProjects = useMemo(() => {
     const source = isMobile
@@ -1224,6 +1111,10 @@ export default function PortfolioPage() {
       const brightness = 1 - 0.24 * edgeStrength;
       const opacity = 1 - 0.06 * edgeStrength;
 
+      const distFromCenter = Math.hypot(cx - vpSize.w / 2, cy - vpSize.h / 2);
+      const maxDist = Math.max(1, Math.hypot(vpSize.w / 2, vpSize.h / 2));
+      const delayMs = Math.round(Math.min(1, distFromCenter / maxDist) * 180) + 95;
+
       visibleCells.push({
         key: `${displayCategory}_${col}_${row}`,
         item,
@@ -1234,6 +1125,7 @@ export default function PortfolioPage() {
         blur,
         brightness,
         opacity,
+        delayMs,
       });
     }
   }
@@ -1312,7 +1204,7 @@ export default function PortfolioPage() {
 
               particleWindow.particlesJS("particles-js", {
                 particles: {
-                  number: { value: window.matchMedia("(max-width: 767px)").matches ? 42 : 112, density: { enable: true, value_area: 1000 } },
+                  number: { value: window.matchMedia("(max-width: 767px)").matches ? 24 : 64, density: { enable: true, value_area: 1000 } },
                   color: { value: ["#d8cdbb", "#c6a66b", "#f3eee5"] },
                   shape: { type: "circle" },
                   opacity: { value: 0.42, random: true, anim: { enable: true, speed: 0.45, opacity_min: 0.12, sync: false } },
@@ -1333,7 +1225,7 @@ export default function PortfolioPage() {
                   detect_on: "canvas",
                   events: { onhover: { enable: false }, onclick: { enable: false }, resize: true },
                 },
-                retina_detect: true,
+                retina_detect: false,
               });
             }}
           />
@@ -1365,7 +1257,7 @@ export default function PortfolioPage() {
                 onClick={() => selectCategory(id)}
               >
                 <span>{label}</span>
-                <span className="canvas-filter__count">{GRID_CATEGORY_COUNTS[id].toString().padStart(2, "0")}</span>
+                <span className="canvas-filter__count">{gridCategoryCounts[id].toString().padStart(2, "0")}</span>
               </button>
             ))}
           </nav>}
@@ -1381,13 +1273,13 @@ export default function PortfolioPage() {
             ref={uiSoundRef}
             className="ambient-audio-source"
             src="/audio/juniorsoundays-ui-sound-56-527824.mp3"
-            preload="auto"
+            preload="metadata"
           />
           <audio
             ref={switchSoundRef}
             className="ambient-audio-source"
             src="/audio/light-switch.mp3"
-            preload="auto"
+            preload="metadata"
           />
           {!isMobile && (
             <div className="canvas-controls">
@@ -1496,7 +1388,11 @@ export default function PortfolioPage() {
           {/* Canvas */}
           {!isMobile && <div
             ref={canvasRef}
-            className={`infinite-canvas${isDragging ? " is-dragging" : ""}`}
+            className={`infinite-canvas${isDragging ? " is-dragging" : ""}${activeProject ? " is-receded" : ""}`}
+            style={{
+              "--canvas-tilt-x": `${cameraState.tiltX.toFixed(2)}deg`,
+              "--canvas-tilt-y": `${cameraState.tiltY.toFixed(2)}deg`,
+            } as CSSProperties}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -1522,7 +1418,7 @@ export default function PortfolioPage() {
             }}
             id="infinite-canvas"
           >
-            {categoryTransitionPhase === "exit" && outgoingCells && (
+            {categoryTransitionPhase === "transitioning" && outgoingCells && (
               <div key={`outgoing-${categoryTransitionRun}`} className="cell-layer is-exiting" aria-hidden="true">
                 {outgoingCells.map(({ key, item, x, y, w, h, blur, brightness, opacity }) => (
                   <div
@@ -1533,7 +1429,7 @@ export default function PortfolioPage() {
                       height: h,
                       transform: `translate(${x}px, ${y}px) scale(${zoom})`,
                       transformOrigin: "top left",
-                      filter: `blur(${blur}px) brightness(${brightness})`,
+                      ...(blur > 0.05 || brightness < 0.995 ? { filter: `blur(${blur.toFixed(2)}px) brightness(${brightness.toFixed(3)})` } : {}),
                       opacity,
                     }}
                   >
@@ -1544,38 +1440,37 @@ export default function PortfolioPage() {
                 ))}
               </div>
             )}
-            {(categoryTransitionPhase === "enter" || categoryTransitionPhase === "idle") && (
-              <div key={`incoming-${categoryTransitionRun}`} className={`cell-layer${categoryTransitionPhase === "enter" ? " is-entering" : ""}`}>
-                {visibleCells.map(({ key, item, x, y, w, h, blur, brightness, opacity }) => (
-                  <div
-                    key={key}
-                    className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "status", "countdown", "iss", "quote", "stat"].includes(item.type) ? " canvas-cell--text" : ""}`}
-                    style={{
-                      width: w,
-                      height: h,
-                      transform: `translate(${x}px, ${y}px) scale(${zoom})`,
-                      transformOrigin: "top left",
-                      filter: `blur(${blur}px) brightness(${brightness})`,
-                      opacity,
-                    }}
-                  >
-                    <div className="canvas-cell__reveal">
-                      <CellContent
-                        item={item}
-                        imageSizes={`${Math.ceil(w)}px`}
-                        onProjectSelect={selectProject}
-                        audioAnalyser={audioAnalyser}
-                        soundEnabled={soundEnabled}
-                        onAudioToggle={toggleAmbientAudio}
-                        brandVariant={displayCategory}
-                        spotlightOn={spotlightModeOn}
-                        onSpotlightToggle={toggleSpotlightMode}
-                      />
-                    </div>
+            <div key={`incoming-${categoryTransitionRun}`} className={`cell-layer${categoryTransitionPhase === "transitioning" ? " is-entering" : ""}`}>
+              {visibleCells.map(({ key, item, x, y, w, h, blur, brightness, opacity, delayMs }) => (
+                <div
+                  key={key}
+                  className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "status", "countdown", "iss", "quote", "stat"].includes(item.type) ? " canvas-cell--text" : ""}`}
+                  style={{
+                    width: w,
+                    height: h,
+                    transform: `translate(${x}px, ${y}px) scale(${zoom})`,
+                    transformOrigin: "top left",
+                    ...(blur > 0.05 || brightness < 0.995 ? { filter: `blur(${blur.toFixed(2)}px) brightness(${brightness.toFixed(3)})` } : {}),
+                    opacity,
+                    "--cell-delay": `${delayMs}ms`,
+                  } as CSSProperties}
+                >
+                  <div className="canvas-cell__reveal">
+                    <CellContent
+                      item={item}
+                      imageSizes={`${Math.ceil(w)}px`}
+                      onProjectSelect={selectProject}
+                      audioAnalyser={audioAnalyser}
+                      soundEnabled={soundEnabled}
+                      onAudioToggle={toggleAmbientAudio}
+                      brandVariant={displayCategory}
+                      spotlightOn={spotlightModeOn}
+                      onSpotlightToggle={toggleSpotlightMode}
+                    />
                   </div>
-                ))}
-              </div>
-            )}
+                </div>
+              ))}
+            </div>
           </div>}
 
           {isMobile && (

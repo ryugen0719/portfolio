@@ -4,6 +4,7 @@ import Image from "next/image";
 import { memo, useEffect, useRef, useState } from "react";
 import { GridItem, ProjectItem, SocialLinkItem } from "../types";
 import { favoriteApps, pcSpecs, skills } from "../data";
+import { imageBlurPlaceholders } from "../image-placeholders";
 
 /* ════════════════════════════════════════════
    Cell Content Router
@@ -81,6 +82,7 @@ function ProjectCell({
   onSelect: (project: ProjectItem, trigger: HTMLButtonElement) => void;
   presentation: "canvas" | "list";
 }) {
+  const blurDataURL = imageBlurPlaceholders[item.image];
   const overlay = (
     <div className="cell-project__overlay">
       <h3>{item.title}</h3>
@@ -108,6 +110,26 @@ function ProjectCell({
     </div>
   );
 
+  const handlePointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (presentation !== "canvas" || event.pointerType !== "mouse") return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const px = (event.clientX - rect.left) / Math.max(1, rect.width);
+    const py = (event.clientY - rect.top) / Math.max(1, rect.height);
+    const rx = (0.5 - py) * 5.2;
+    const ry = (px - 0.5) * 5.2;
+    event.currentTarget.style.setProperty("--card-rx", `${rx.toFixed(2)}deg`);
+    event.currentTarget.style.setProperty("--card-ry", `${ry.toFixed(2)}deg`);
+    event.currentTarget.style.setProperty("--card-gx", `${(px * 100).toFixed(1)}%`);
+    event.currentTarget.style.setProperty("--card-gy", `${(py * 100).toFixed(1)}%`);
+  };
+
+  const handlePointerLeave = (event: React.PointerEvent<HTMLButtonElement>) => {
+    event.currentTarget.style.removeProperty("--card-rx");
+    event.currentTarget.style.removeProperty("--card-ry");
+    event.currentTarget.style.removeProperty("--card-gx");
+    event.currentTarget.style.removeProperty("--card-gy");
+  };
+
   return (
     <button
       type="button"
@@ -115,6 +137,8 @@ function ProjectCell({
       aria-label={presentation === "list"
         ? `${item.title}: ${item.description}${item.photoSettings ? ` ${item.photoSettings}` : ""}`
         : undefined}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
       onClick={(event) => onSelect(item, event.currentTarget)}
     >
       <div className="cell-project__img">
@@ -122,11 +146,14 @@ function ProjectCell({
           src={item.image}
           alt={item.title}
           fill
-          quality={presentation === "canvas" ? 90 : 75}
+          quality={75}
           sizes={imageSizes}
+          placeholder={blurDataURL ? "blur" : "empty"}
+          blurDataURL={blurDataURL}
           style={{ objectFit: "cover" }}
           draggable={false}
         />
+        {presentation === "canvas" && <span className="cell-project__glare" aria-hidden="true" />}
         {presentation === "canvas" && overlay}
       </div>
       {presentation === "list" && overlay}
@@ -255,7 +282,8 @@ export function ProjectLightbox({
             quality={90}
             sizes="(max-width: 760px) 94vw, 1100px"
             className={`project-lightbox__image${imageLoaded ? " is-loaded" : ""}`}
-            style={{ objectFit: "contain" }}
+            style={{ objectFit: "contain", cursor: "zoom-out" }}
+            onClick={onClose}
             onLoad={() => {
               if (currentImageRef.current === item.image) setImageState({ src: item.image, status: "loaded" });
             }}
@@ -350,6 +378,7 @@ function SocialLinkCell({ item }: { item: SocialLinkItem }) {
           src={image}
           alt=""
           fill
+          quality={60}
           sizes="280px"
           aria-hidden="true"
           draggable={false}
@@ -471,7 +500,7 @@ function AudioVisualizerCell({
     };
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (animate && !reducedMotion) frame = requestAnimationFrame((time) => draw(time, true));
+    if (animate && isPlaying && !reducedMotion) frame = requestAnimationFrame((time) => draw(time, true));
     else draw(0, false);
     return () => cancelAnimationFrame(frame);
   }, [analyser, animate, isPlaying]);
