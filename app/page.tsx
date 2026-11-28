@@ -336,14 +336,16 @@ function mod(n: number, m: number): number {
 }
 
 function GalleryCursor() {
+  const coreRef = useRef<HTMLDivElement>(null);
   const pointerRef = useRef<HTMLDivElement>(null);
   const spotlightRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const core = coreRef.current;
     const pointer = pointerRef.current;
     const spotlight = spotlightRef.current;
     const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
-    if (!pointer || !spotlight || !finePointer.matches) return;
+    if (!core || !pointer || !spotlight || !finePointer.matches) return;
 
     document.body.classList.add("gallery-cursor-enabled");
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -353,22 +355,24 @@ function GalleryCursor() {
     let currentY = 0;
     let lightX = 0;
     let lightY = 0;
-    let lastEventX = 0;
-    let lastEventY = 0;
     let hasPosition = false;
     let animationFrame: number | null = null;
 
-    const followPointer = () => {
-      const pointerEasing = reducedMotion ? 1 : 0.14;
-      const lightEasing = reducedMotion ? 1 : 0.055;
-      currentX += (targetX - currentX) * pointerEasing;
-      currentY += (targetY - currentY) * pointerEasing;
-      lightX += (targetX - lightX) * lightEasing;
-      lightY += (targetY - lightY) * lightEasing;
+    const applyRingPosition = () => {
       pointer.style.setProperty("--cursor-x", `${currentX}px`);
       pointer.style.setProperty("--cursor-y", `${currentY}px`);
       spotlight.style.setProperty("--light-x", `${lightX}px`);
       spotlight.style.setProperty("--light-y", `${lightY}px`);
+    };
+
+    const followPointer = () => {
+      const pointerEasing = reducedMotion ? 1 : 0.18;
+      const lightEasing = reducedMotion ? 1 : 0.065;
+      currentX += (targetX - currentX) * pointerEasing;
+      currentY += (targetY - currentY) * pointerEasing;
+      lightX += (targetX - lightX) * lightEasing;
+      lightY += (targetY - lightY) * lightEasing;
+      applyRingPosition();
 
       if (
         Math.abs(targetX - currentX) > 0.15 || Math.abs(targetY - currentY) > 0.15 ||
@@ -380,10 +384,7 @@ function GalleryCursor() {
         currentY = targetY;
         lightX = targetX;
         lightY = targetY;
-        pointer.style.setProperty("--cursor-x", `${currentX}px`);
-        pointer.style.setProperty("--cursor-y", `${currentY}px`);
-        spotlight.style.setProperty("--light-x", `${lightX}px`);
-        spotlight.style.setProperty("--light-y", `${lightY}px`);
+        applyRingPosition();
         animationFrame = null;
       }
     };
@@ -391,53 +392,49 @@ function GalleryCursor() {
     const updatePointer = (event: PointerEvent) => {
       targetX = event.clientX;
       targetY = event.clientY;
+      // Zero-lag core tracks the exact pointer position for crisp clicking.
+      core.style.setProperty("--cursor-x", `${targetX}px`);
+      core.style.setProperty("--cursor-y", `${targetY}px`);
       document.documentElement.style.setProperty("--darkroom-x", `${targetX}px`);
       document.documentElement.style.setProperty("--darkroom-y", `${targetY}px`);
-      const deltaX = hasPosition ? targetX - lastEventX : 0;
-      const deltaY = hasPosition ? targetY - lastEventY : 0;
-      lastEventX = targetX;
-      lastEventY = targetY;
-      if (!hasPosition) {
+
+      if (!hasPosition || reducedMotion) {
         currentX = targetX;
         currentY = targetY;
         lightX = targetX;
         lightY = targetY;
         hasPosition = true;
-        pointer.style.setProperty("--cursor-x", `${currentX}px`);
-        pointer.style.setProperty("--cursor-y", `${currentY}px`);
-        spotlight.style.setProperty("--light-x", `${lightX}px`);
-        spotlight.style.setProperty("--light-y", `${lightY}px`);
-      } else if (reducedMotion) {
-        currentX = targetX;
-        currentY = targetY;
-        lightX = targetX;
-        lightY = targetY;
-        pointer.style.setProperty("--cursor-x", `${currentX}px`);
-        pointer.style.setProperty("--cursor-y", `${currentY}px`);
-        spotlight.style.setProperty("--light-x", `${lightX}px`);
-        spotlight.style.setProperty("--light-y", `${lightY}px`);
+        applyRingPosition();
       } else if (animationFrame === null) {
         animationFrame = requestAnimationFrame(followPointer);
       }
-      if (!reducedMotion && Math.hypot(deltaX, deltaY) > 0.8) {
-        pointer.style.setProperty("--cursor-angle", `${Math.atan2(deltaY, deltaX) * (180 / Math.PI)}deg`);
-      }
+
+      core.classList.add("is-visible");
       pointer.classList.add("is-visible");
       spotlight.classList.add("is-visible");
 
       const target = event.target instanceof Element ? event.target : null;
-      const interactive = target?.closest("a, button, [role='button'], .cell-project, input, select, textarea, [contenteditable='true']");
-      const dragging = Boolean(target?.closest(".infinite-canvas") && event.buttons === 1);
-      pointer.classList.toggle("is-interactive", Boolean(interactive));
-      pointer.classList.toggle("is-dragging", dragging);
-      pointer.classList.toggle("is-text", Boolean(target?.closest("input, textarea, [contenteditable='true']")));
-      spotlight.classList.toggle("is-interactive", Boolean(interactive));
-      spotlight.classList.toggle("is-dragging", dragging);
-      spotlight.classList.toggle("is-text", Boolean(target?.closest("input, textarea, [contenteditable='true']")));
+      const isText = Boolean(target?.closest("input, textarea, [contenteditable='true']"));
+      const isPressed = event.buttons === 1;
+      const isDraggingCanvas = Boolean(target?.closest(".infinite-canvas") && isPressed);
+      const isProject = Boolean(target?.closest(".cell-project")) && !isDraggingCanvas;
+      const isInteractive = Boolean(
+        target?.closest("a, button, [role='button'], .cell-project, input, select, textarea, [contenteditable='true']"),
+      ) && !isDraggingCanvas;
+
+      for (const el of [core, pointer, spotlight]) {
+        el.classList.toggle("is-project", isProject);
+        el.classList.toggle("is-interactive", isInteractive);
+        el.classList.toggle("is-pressed", isPressed);
+        el.classList.toggle("is-dragging", isDraggingCanvas);
+        el.classList.toggle("is-text", isText);
+      }
     };
+
     const hidePointer = () => {
-      pointer.classList.remove("is-visible");
-      spotlight.classList.remove("is-visible");
+      core.classList.remove("is-visible", "is-pressed", "is-dragging");
+      pointer.classList.remove("is-visible", "is-pressed", "is-dragging");
+      spotlight.classList.remove("is-visible", "is-pressed", "is-dragging");
     };
     const showPointer = (event: PointerEvent) => updatePointer(event);
 
@@ -464,10 +461,13 @@ function GalleryCursor() {
         <span className="gallery-spotlight__aura" />
       </div>
       <div ref={pointerRef} className="gallery-cursor" aria-hidden="true">
-        <span className="gallery-cursor__layer gallery-cursor__layer--outer" />
-        <span className="gallery-cursor__layer gallery-cursor__layer--middle" />
-        <span className="gallery-cursor__layer gallery-cursor__layer--inner" />
-        <span className="gallery-cursor__point" />
+        <span className="gallery-cursor__ring" />
+        <span className="gallery-cursor__arc" />
+        <span className="gallery-cursor__label">VIEW</span>
+      </div>
+      <div ref={coreRef} className="gallery-cursor-core" aria-hidden="true">
+        <span className="gallery-cursor-core__cross" />
+        <span className="gallery-cursor-core__dot" />
       </div>
     </>
   );
