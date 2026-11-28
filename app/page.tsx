@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore, type CSSProperties } from "react";
+import Link from "next/link";
 import Script from "next/script";
 import { GridItem, ProjectItem } from "./types";
 import { gridLayout, itemsRegistry, projects, socialLinks } from "./data";
@@ -114,7 +115,7 @@ function buildMobileItems(category: GridCategory): GridItem[] {
   return [
     brand,
     ...profileItems,
-    ...projects.filter((item) => !item.blenderTabOnly && !item.photoTabOnly && item.category !== "Web"),
+    ...projects.filter((item) => !item.blenderTabOnly && !item.photoTabOnly && !item.scratchTabOnly && item.category !== "Web"),
     ...socialLinks,
     ...closingItems,
   ];
@@ -162,6 +163,15 @@ function buildFilteredGrid(category: GridCategory, userLayouts?: UserTabLayouts)
     );
   }
 
+  if (category === "scratch") {
+    const placedProjectIds = new Set(candidates.map(({ item }) => item.type === "project" ? item.id : null));
+    candidates.push(
+      ...projects
+        .filter((project) => project.scratchTabOnly && !placedProjectIds.has(project.id))
+        .map((item) => ({ item, columnSpan: 1, rowSpan: 1 })),
+    );
+  }
+
   const userLayout = userLayouts?.[category];
   const savedLayout = userLayout ?? gridLayout.tabs[category];
   if (savedLayout) {
@@ -184,7 +194,7 @@ function buildFilteredGrid(category: GridCategory, userLayouts?: UserTabLayouts)
         rowSpan: placement.rowSpan ?? (userLayout ? 1 : tile.rowSpan),
       }];
     });
-    if (category === "links") {
+    if (category === "links" || category === "scratch" || category === "blender" || category === "photography") {
       const placedIds = new Set(placements.map(({ tile }) => tile.item.type === "project" || tile.item.type === "socialLink" ? tile.item.id : null));
       const occupied = new Set<number>();
       for (const placement of placements) {
@@ -194,7 +204,7 @@ function buildFilteredGrid(category: GridCategory, userLayouts?: UserTabLayouts)
           }
         }
       }
-      for (const tile of candidates.filter(({ item }) => item.type === "project" && item.category === "Web" && !placedIds.has(item.id))) {
+      for (const tile of candidates.filter(({ item }) => item.type === "project" && !placedIds.has(item.id))) {
         let row = 0;
         let column = 0;
         while (occupied.has(row * layoutColumns + column)) {
@@ -1247,7 +1257,7 @@ export default function PortfolioPage() {
           <li>Blender 3DCG・モデリング・抽象表現・ライティング作品</li>
           <li>写真作品（風景・自然・建築・スナップ）</li>
           <li>プログラミング学習作品（Scratch・Python / AtCoder）</li>
-          <li>Webツール（画像圧縮「suu.」、歴史年表「ChronoNote」、ポモドーロタイマー「PomoBall」※リンクタブ掲載）</li>
+          <li>Webツール（画像圧縮「suu.」、歴史年表「ChronoNote」、ポモドーロタイマー「PomoBall」、PC壁紙スタジオ「AuraPane」、学習ノート「StudyNote」、読み上げ歴史学習「Typle」※リンクタブ掲載）</li>
         </ul>
         <h3>掲載作品一覧</h3>
         <ul>
@@ -1390,6 +1400,11 @@ export default function PortfolioPage() {
                 >
                   {zoomPercent}%
                 </button>
+              )}
+              {process.env.NODE_ENV !== "production" && (
+                <Link href="/layout-editor" className="canvas-control-btn" style={{ textDecoration: "none" }}>
+                  EDITOR
+                </Link>
               )}
               <button
                 type="button"

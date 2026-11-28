@@ -86,6 +86,15 @@ function ProjectCell({
       <h3>{item.title}</h3>
       <p>{item.description}</p>
       {item.photoSettings && <p className="cell-project__photo-settings">{item.photoSettings}</p>}
+      {item.scratchStats && (
+        <p className="cell-project__scratch-stats" aria-label={`参照数 ${item.scratchStats.views.toLocaleString("ja-JP")}、好き ${item.scratchStats.loves.toLocaleString("ja-JP")}、お気に入り ${item.scratchStats.favorites.toLocaleString("ja-JP")}`}>
+          <span>{item.scratchStats.views.toLocaleString("en-US")} VIEWS</span>
+          <span aria-hidden="true">·</span>
+          <span>♥ {item.scratchStats.loves.toLocaleString("en-US")}</span>
+          <span aria-hidden="true">·</span>
+          <span>★ {item.scratchStats.favorites.toLocaleString("en-US")}</span>
+        </p>
+      )}
       <div className="cell-project__tags">
         {item.tags.map((tag) => (
           <span
@@ -263,6 +272,21 @@ export function ProjectLightbox({
             <h2 id="project-lightbox-title">{item.title}</h2>
             <p>{item.description}</p>
             {item.photoSettings && <p className="cell-project__photo-settings">{item.photoSettings}</p>}
+            {item.scratchStats && (
+              <p className="cell-project__scratch-stats cell-project__scratch-stats--detail">
+                <span>{item.scratchStats.views.toLocaleString("en-US")} VIEWS</span>
+                <span aria-hidden="true">·</span>
+                <span>♥ {item.scratchStats.loves.toLocaleString("en-US")} LOVES</span>
+                <span aria-hidden="true">·</span>
+                <span>★ {item.scratchStats.favorites.toLocaleString("en-US")} FAVS</span>
+                {item.scratchStats.remixes > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>↻ {item.scratchStats.remixes.toLocaleString("en-US")} REMIXES</span>
+                  </>
+                )}
+              </p>
+            )}
           </div>
           <div className="cell-project__tags">
             {item.tags.map((tag) => (

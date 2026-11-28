@@ -2,29 +2,26 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useState } from "react";
-import { gridLayout, itemsRegistry } from "../data";
+import { useMemo, useRef, useState } from "react";
+import { gridLayout, itemsRegistry, projects as initialProjects } from "../data";
 import { resolveGridPlacements } from "../grid-layout";
-import type { GridPlacement } from "../types";
+import type { GridItem, GridPlacement, ProjectItem } from "../types";
 
-const initialPlacements = resolveGridPlacements(
+const initialMainPlacements = resolveGridPlacements(
   gridLayout.placements,
   gridLayout.autoFlow,
   gridLayout.columns,
   gridLayout.minRows,
 );
 const CELL_HEIGHT = 146;
+
+type EditorMode = "layout" | "works";
 type EditableTab = "all" | "blender" | "photography" | "scratch" | "links" | "profile";
-type SavedTabLayouts = Partial<Record<Exclude<EditableTab, "all">, { columns: number; minRows: number; placements: GridPlacement[] }>>;
+type SubTab = Exclude<EditableTab, "all">;
+type TabLayoutState = { columns: number; minRows: number; placements: GridPlacement[] };
+type SavedTabLayouts = Partial<Record<SubTab, TabLayoutState>>;
 const SAVED_TAB_LAYOUTS_KEY = "portfolio-tab-layouts-v1";
 
-function readSavedLayouts(): SavedTabLayouts {
-  try {
-    return JSON.parse(window.localStorage.getItem(SAVED_TAB_LAYOUTS_KEY) ?? "{}") as SavedTabLayouts;
-  } catch {
-    return {};
-  }
-}
 const EDITABLE_TABS: { id: EditableTab; label: string }[] = [
   { id: "all", label: "メイン" },
   { id: "blender", label: "Blender" },
@@ -34,71 +31,235 @@ const EDITABLE_TABS: { id: EditableTab; label: string }[] = [
   { id: "profile", label: "プロフィール" },
 ];
 
-function itemIdsForTab(tab: EditableTab) {
-  if (tab === "all") return Object.keys(itemsRegistry);
-  if (tab === "blender") return ["brand", ...Object.values(itemsRegistry).filter((item) => item.type === "project" && item.tags.some((tag) => tag.label === "Blender")).map((item) => item.type === "project" ? item.id : "")];
-  if (tab === "photography") return ["brand", ...Object.values(itemsRegistry).filter((item) => item.type === "project" && item.category === "Photography").map((item) => item.type === "project" ? item.id : "")];
-  if (tab === "scratch") return ["brand", ...Object.values(itemsRegistry).filter((item) => item.type === "project" && item.category === "Scratch").map((item) => item.type === "project" ? item.id : "")];
-  if (tab === "links") return ["brand", ...Object.values(itemsRegistry).filter((item) => item.type === "socialLink" || (item.type === "project" && item.category === "Web")).map((item) => item.type === "socialLink" || item.type === "project" ? item.id : "")];
-  return ["brand", "about", "skills", "specs", "apps", "visualizer", "iss", "countdown", "status", "quote"].filter((id) => id in itemsRegistry);
+const WORK_CATEGORIES = [
+  { value: "3D", label: "Blender / 3D", defaultTags: "Blender, 3D Art" },
+  { value: "Photography", label: "写真 (Photography)", defaultTags: "Photo" },
+  { value: "Scratch", label: "Scratch", defaultTags: "Scratch, Game" },
+  { value: "Web", label: "Webアプリ (リンクタブ)", defaultTags: "Web, ツール" },
+] as const;
+
+const TAG_COLOR_MAP: Record<string, string> = {
+  Blender: "orange",
+  Scratch: "orange",
+  歴史: "orange",
+  Photo: "pink",
+  "3D Art": "pink",
+  Product: "pink",
+  タイマー: "pink",
+  Compositing: "pink",
+  Web: "blue",
+  WebGL: "cyan",
+  Modeling: "cyan",
+  Neon: "cyan",
+  Lighting: "cyan",
+  Simulation: "cyan",
+  Physics: "cyan",
+  Particles: "cyan",
+  Typography: "cyan",
+  Architecture: "cyan",
+  Game: "cyan",
+  Benchmark: "cyan",
+  Abstract: "green",
+  Nature: "green",
+  Landscape: "green",
+  Flower: "green",
+  Monochrome: "green",
+  Street: "green",
+  Miniature: "green",
+  Interior: "green",
+  ツール: "green",
+  学習: "green",
+};
+
+const PRESET_TAGS = ["Blender", "3D Art", "Modeling", "Abstract", "Lighting", "Photo", "Landscape", "Nature", "Scratch", "Web", "ツール", "学習"];
+
+function toSlug(input: string): string {
+  return input
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
 }
 
-function initialLayoutForTab(tab: EditableTab): GridPlacement[] {
-  if (tab === "all") return initialPlacements.map((placement) => ({ ...placement }));
-  const locallySaved = readSavedLayouts()[tab];
-  if (locallySaved) return locallySaved.placements.map((placement) => ({ ...placement }));
-  const configured = gridLayout.tabs[tab];
-  if (configured) return configured.placements.map((placement) => ({ ...placement }));
-  const brand = initialPlacements.find((placement) => placement.id === "brand");
-  const placements: GridPlacement[] = brand ? [{ ...brand }] : [];
-  for (const id of itemIdsForTab(tab).filter((itemId) => itemId !== "brand")) {
-    let open: { column: number; row: number } | null = null;
-    for (let row = 0; open === null; row++) {
-      for (let column = 0; column < gridLayout.columns; column++) {
-        const overlaps = placements.some((placement) =>
-          column < placement.column + (placement.columnSpan ?? 1) && column + 1 > placement.column &&
-          row < placement.row + (placement.rowSpan ?? 1) && row + 1 > placement.row,
-        );
-        if (!overlaps) {
-          open = { column, row };
-          break;
-        }
-      }
-    }
-    placements.push({ id, ...open });
+function parseTagsInput(raw: string): { label: string; color: string }[] {
+  const seen = new Set<string>();
+  const result: { label: string; color: string }[] = [];
+  for (const part of raw.split(/[,、]/)) {
+    const label = part.trim();
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    result.push({ label, color: TAG_COLOR_MAP[label] ?? "" });
   }
-  return placements;
+  return result;
 }
 
-function initialSettingsForTab(tab: EditableTab) {
-  if (tab === "all") return { columns: gridLayout.columns, minRows: gridLayout.minRows };
-  const saved = readSavedLayouts()[tab] ?? gridLayout.tabs[tab];
-  return { columns: saved?.columns ?? gridLayout.columns, minRows: saved?.minRows ?? gridLayout.minRows };
+function readSavedLayouts(): SavedTabLayouts {
+  if (typeof window === "undefined") return {};
+  try {
+    return JSON.parse(window.localStorage.getItem(SAVED_TAB_LAYOUTS_KEY) ?? "{}") as SavedTabLayouts;
+  } catch {
+    return {};
+  }
 }
 
-function labelFor(id: string, itemId = id) {
-  if (itemId === "brand") return "ロゴ";
-  if (itemId === "countdown") return `Countdown to ${new Date().getFullYear() + 1}`;
-  const item = itemsRegistry[itemId];
-  if (item?.type === "project") return item.title;
-  if (item?.type === "socialLink") return item.name;
-  return itemId.replaceAll("-", " ");
+type WorkFormState = {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  image: string;
+  photoSettings: string;
+  link: string;
+  tagsText: string;
+  blenderTabOnly: boolean;
+  photoTabOnly: boolean;
+  autoPlaceOnMain: boolean;
+};
+
+function createEmptyForm(category = "3D"): WorkFormState {
+  const preset = WORK_CATEGORIES.find((c) => c.value === category);
+  return {
+    id: "",
+    title: "",
+    description: "",
+    category,
+    image: "",
+    photoSettings: "",
+    link: "",
+    tagsText: preset?.defaultTags ?? "Blender",
+    blenderTabOnly: false,
+    photoTabOnly: false,
+    autoPlaceOnMain: category !== "Web",
+  };
 }
 
-function imageFor(id: string, itemId = id) {
-  const item = itemsRegistry[itemId];
-  return item?.type === "project" ? item.image : null;
+function projectToForm(project: ProjectItem): WorkFormState {
+  return {
+    id: project.id,
+    title: project.title,
+    description: project.description,
+    category: project.category,
+    image: project.image,
+    photoSettings: project.photoSettings ?? "",
+    link: project.link === "#" ? "" : project.link,
+    tagsText: project.tags.map((t) => t.label).join(", "),
+    blenderTabOnly: Boolean(project.blenderTabOnly),
+    photoTabOnly: Boolean(project.photoTabOnly),
+    autoPlaceOnMain: false,
+  };
 }
 
 export default function LayoutEditorPage() {
-  const [placements, setPlacements] = useState<GridPlacement[]>(initialPlacements);
-  const [columns, setColumns] = useState(gridLayout.columns);
-  const [minRows, setMinRows] = useState(gridLayout.minRows);
+  const [mode, setMode] = useState<EditorMode>("layout");
+  const [projectList, setProjectList] = useState<ProjectItem[]>(() => initialProjects.map((p) => ({ ...p, tags: p.tags.map((t) => ({ ...t })) })));
+  const [mainLayout, setMainLayout] = useState<TabLayoutState>(() => ({
+    columns: gridLayout.columns,
+    minRows: gridLayout.minRows,
+    placements: initialMainPlacements.map((p) => ({ ...p })),
+  }));
+  const [tabLayouts, setTabLayouts] = useState<SavedTabLayouts>(() => ({ ...gridLayout.tabs, ...readSavedLayouts() }));
   const [activeTab, setActiveTab] = useState<EditableTab>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
+
+  // Works manager states
+  const [workFilter, setWorkFilter] = useState<string>("all");
+  const [workSearch, setWorkSearch] = useState("");
+  const [editingWorkId, setEditingWorkId] = useState<string | null>(null); // null = creating new
+  const [workForm, setWorkForm] = useState<WorkFormState>(() => createEmptyForm("3D"));
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Save / status states
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [savingToDisk, setSavingToDisk] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const showNotice = (kind: "ok" | "error", text: string) => {
+    setNotice({ kind, text });
+  };
+
+  // Dynamic registry combining current projectList with non-project items
+  const dynamicRegistry = useMemo<Record<string, GridItem>>(() => {
+    const base: Record<string, GridItem> = {};
+    for (const [key, value] of Object.entries(itemsRegistry)) {
+      if (value.type !== "project") base[key] = value;
+    }
+    for (const p of projectList) {
+      base[p.id] = p;
+    }
+    return base;
+  }, [projectList]);
+
+  const itemIdsForTab = (tab: EditableTab): string[] => {
+    if (tab === "all") return Object.keys(dynamicRegistry);
+    if (tab === "blender") return ["brand", ...projectList.filter((p) => p.tags.some((t) => t.label === "Blender") || p.category === "3D").map((p) => p.id)];
+    if (tab === "photography") return ["brand", ...projectList.filter((p) => p.category === "Photography").map((p) => p.id)];
+    if (tab === "scratch") return ["brand", ...projectList.filter((p) => p.category === "Scratch").map((p) => p.id)];
+    if (tab === "links") {
+      const socials = Object.values(dynamicRegistry).filter((i) => i.type === "socialLink").map((i) => i.id);
+      return ["brand", ...projectList.filter((p) => p.category === "Web").map((p) => p.id), ...socials];
+    }
+    return ["brand", "about", "skills", "specs", "apps", "visualizer", "iss", "countdown", "status", "quote"].filter((id) => id in dynamicRegistry);
+  };
+
+  const buildDefaultSubTabLayout = (tab: SubTab): TabLayoutState => {
+    const brand = mainLayout.placements.find((p) => p.id === "brand");
+    const placements: GridPlacement[] = brand ? [{ ...brand }] : [];
+    const cols = gridLayout.columns;
+    for (const id of itemIdsForTab(tab).filter((itemId) => itemId !== "brand")) {
+      let open: { column: number; row: number } | null = null;
+      for (let row = 0; open === null; row++) {
+        for (let column = 0; column < cols; column++) {
+          const overlaps = placements.some((placement) =>
+            column < placement.column + (placement.columnSpan ?? 1) && column + 1 > placement.column &&
+            row < placement.row + (placement.rowSpan ?? 1) && row + 1 > placement.row,
+          );
+          if (!overlaps) {
+            open = { column, row };
+            break;
+          }
+        }
+      }
+      placements.push({ id, ...open });
+    }
+    return { columns: cols, minRows: gridLayout.minRows, placements };
+  };
+
+  const currentTabState: TabLayoutState = activeTab === "all"
+    ? mainLayout
+    : (tabLayouts[activeTab] ?? buildDefaultSubTabLayout(activeTab));
+
+  const { columns, minRows, placements } = currentTabState;
+
+  const updateCurrentTabState = (updater: (prev: TabLayoutState) => TabLayoutState) => {
+    if (activeTab === "all") {
+      setMainLayout((prev) => updater(prev));
+    } else {
+      setTabLayouts((prev) => {
+        const base = prev[activeTab] ?? buildDefaultSubTabLayout(activeTab);
+        return { ...prev, [activeTab]: updater(base) };
+      });
+    }
+    setHasUnsavedChanges(true);
+  };
+
+  const labelFor = (id: string, itemId = id) => {
+    if (itemId === "brand") return "ロゴ";
+    if (itemId === "countdown") return `Countdown to ${new Date().getFullYear() + 1}`;
+    const item = dynamicRegistry[itemId];
+    if (item?.type === "project") return item.title;
+    if (item?.type === "socialLink") return item.name;
+    return itemId.replaceAll("-", " ");
+  };
+
+  const imageFor = (id: string, itemId = id) => {
+    const item = dynamicRegistry[itemId];
+    return item?.type === "project" ? item.image : null;
+  };
 
   const selected = placements.find((placement) => placement.id === selectedId) ?? null;
   const minOccupiedRows = Math.max(1, ...placements.map((placement) => placement.row + (placement.rowSpan ?? 1)));
@@ -106,9 +267,10 @@ export default function LayoutEditorPage() {
   const minColumns = Math.max(1, ...placements.map((placement) => placement.column + (placement.columnSpan ?? 1)));
   const placedIds = new Set(placements.map((placement) => placement.itemId ?? placement.id));
   const unplaced = itemIdsForTab(activeTab).filter((id) => !placedIds.has(id));
-  function canPlace(id: string, column: number, row: number, current = placements) {
+
+  function canPlace(id: string, column: number, row: number, current = placements, cols = columns) {
     const moving = current.find((placement) => placement.id === id);
-    if (!moving || column < 0 || row < 0 || column + (moving.columnSpan ?? 1) > columns) return false;
+    if (!moving || column < 0 || row < 0 || column + (moving.columnSpan ?? 1) > cols) return false;
     const width = moving.columnSpan ?? 1;
     const height = moving.rowSpan ?? 1;
     return !current.some((other) => {
@@ -120,11 +282,11 @@ export default function LayoutEditorPage() {
     });
   }
 
-  function firstOpenCell(width = 1, height = 1) {
-    for (let row = 0; row < rows + 10; row++) {
-      for (let column = 0; column < columns; column++) {
-        if (column + width > columns) continue;
-        const overlaps = placements.some((other) =>
+  function firstOpenCellIn(list: GridPlacement[], cols: number, totalRows: number, width = 1, height = 1) {
+    for (let row = 0; row < totalRows + 12; row++) {
+      for (let column = 0; column < cols; column++) {
+        if (column + width > cols) continue;
+        const overlaps = list.some((other) =>
           column < other.column + (other.columnSpan ?? 1) && column + width > other.column &&
           row < other.row + (other.rowSpan ?? 1) && row + height > other.row,
         );
@@ -136,53 +298,50 @@ export default function LayoutEditorPage() {
 
   function moveTo(id: string, column: number, row: number) {
     if (!canPlace(id, column, row)) return;
-    setPlacements((current) => current.map((placement) =>
-      placement.id === id ? { ...placement, column, row } : placement,
-    ));
+    updateCurrentTabState((prev) => ({
+      ...prev,
+      placements: prev.placements.map((p) => (p.id === id ? { ...p, column, row } : p)),
+    }));
     setSelectedId(id);
-    setSaved(false);
   }
 
   function addItem(id: string) {
-    const open = firstOpenCell();
+    const open = firstOpenCellIn(placements, columns, rows);
     if (!open) return;
-    setPlacements((current) => [...current, { id, ...open }]);
+    updateCurrentTabState((prev) => ({
+      ...prev,
+      placements: [...prev.placements, { id, ...open }],
+    }));
     setSelectedId(id);
-    setSaved(false);
   }
 
   function duplicateSelected() {
     if (!selected) return;
     const sourceId = selected.itemId ?? selected.id;
-    const open = firstOpenCell(selected.columnSpan ?? 1, selected.rowSpan ?? 1);
+    const open = firstOpenCellIn(placements, columns, rows, selected.columnSpan ?? 1, selected.rowSpan ?? 1);
     if (!open) return;
-    const nextId = (current: GridPlacement[]) => {
-      let number = 2;
-      while (current.some((placement) => placement.id === `${sourceId}__${number}`)) number++;
-      return `${sourceId}__${number}`;
-    };
-    const id = nextId(placements);
-    setPlacements((current) => [...current, { ...selected, ...open, id, itemId: sourceId }]);
+    let number = 2;
+    while (placements.some((p) => p.id === `${sourceId}__${number}`)) number++;
+    const id = `${sourceId}__${number}`;
+    updateCurrentTabState((prev) => ({
+      ...prev,
+      placements: [...prev.placements, { ...selected, ...open, id, itemId: sourceId }],
+    }));
     setSelectedId(id);
-    setSaved(false);
   }
 
   function resizeSelected(key: "columnSpan" | "rowSpan", delta: number) {
     if (!selected) return;
     const nextSize = (selected[key] ?? 1) + delta;
     if (nextSize < 1 || (key === "columnSpan" && selected.column + nextSize > columns)) return;
-    const candidate = placements.map((placement) =>
-      placement.id === selected.id ? { ...placement, [key]: nextSize } : placement,
-    );
+    const candidate = placements.map((p) => (p.id === selected.id ? { ...p, [key]: nextSize } : p));
     if (!canPlace(selected.id, selected.column, selected.row, candidate)) return;
-    setPlacements(candidate);
-    setSaved(false);
+    updateCurrentTabState((prev) => ({ ...prev, placements: candidate }));
   }
 
   function changeTabColumns(nextColumns: number) {
     if (nextColumns >= columns) {
-      setColumns(nextColumns);
-      setSaved(false);
+      updateCurrentTabState((prev) => ({ ...prev, columns: nextColumns }));
       return;
     }
     const arranged: GridPlacement[] = [];
@@ -205,66 +364,205 @@ export default function LayoutEditorPage() {
       }
       arranged.push({ ...placement, ...(position ?? { column: placement.column, row: placement.row }), columnSpan: width });
     }
-    setPlacements(arranged);
-    setColumns(nextColumns);
-    setSaved(false);
+    updateCurrentTabState((prev) => ({ ...prev, columns: nextColumns, placements: arranged }));
   }
 
   function changeTabRows(nextRows: number) {
-    setMinRows(Math.max(minOccupiedRows, nextRows));
-    setSaved(false);
+    updateCurrentTabState((prev) => ({ ...prev, minRows: Math.max(minOccupiedRows, nextRows) }));
   }
 
   function unplaceSelected() {
     if (!selected) return;
-    setPlacements((current) => current.filter((placement) => placement.id !== selected.id));
+    updateCurrentTabState((prev) => ({
+      ...prev,
+      placements: prev.placements.filter((p) => p.id !== selected.id),
+    }));
     setSelectedId(null);
-    setSaved(false);
   }
 
-  function saveLayout() {
-    if (activeTab === "all") return;
+  function resetCurrentTab() {
+    if (activeTab === "all") {
+      setMainLayout({
+        columns: gridLayout.columns,
+        minRows: gridLayout.minRows,
+        placements: initialMainPlacements.map((p) => ({ ...p })),
+      });
+    } else {
+      const nextLocal = readSavedLayouts();
+      delete nextLocal[activeTab];
+      window.localStorage.setItem(SAVED_TAB_LAYOUTS_KEY, JSON.stringify(nextLocal));
+      window.dispatchEvent(new Event("portfolio-layout-saved"));
+      setTabLayouts((prev) => {
+        const next = { ...prev };
+        if (gridLayout.tabs[activeTab]) next[activeTab] = gridLayout.tabs[activeTab];
+        else delete next[activeTab];
+        return next;
+      });
+    }
+    setSelectedId(null);
+    showNotice("ok", "現在のタブを初期配置に戻しました。");
+  }
+
+  async function handleFileUpload(file: File) {
+    setUploading(true);
+    setNotice(null);
     try {
-      const next = readSavedLayouts();
-      next[activeTab] = { columns, minRows, placements };
-      window.localStorage.setItem(SAVED_TAB_LAYOUTS_KEY, JSON.stringify(next));
-      window.dispatchEvent(new Event("portfolio-layout-saved"));
-      setSaved(true);
-    } catch {
-      setSaved(false);
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("category", workForm.category);
+      const suggestedSlug = workForm.id.trim() || toSlug(file.name.replace(/\.[^.]+$/, ""));
+      if (suggestedSlug) fd.append("slug", suggestedSlug);
+
+      const response = await fetch("/api/editor/upload", { method: "POST", body: fd });
+      const data = (await response.json()) as { imagePath?: string; slug?: string; error?: string };
+      if (!response.ok || !data.imagePath) {
+        throw new Error(data.error || "アップロードに失敗しました。");
+      }
+      setWorkForm((prev) => ({
+        ...prev,
+        image: data.imagePath!,
+        id: prev.id.trim() || data.slug || prev.id,
+      }));
+      showNotice("ok", `画像をアップロードしました: ${data.imagePath}`);
+    } catch (error) {
+      showNotice("error", error instanceof Error ? error.message : "アップロードに失敗しました。");
+    } finally {
+      setUploading(false);
     }
   }
 
-  function resetLayout() {
-    if (activeTab !== "all") {
-      const next = readSavedLayouts();
-      delete next[activeTab];
-      window.localStorage.setItem(SAVED_TAB_LAYOUTS_KEY, JSON.stringify(next));
-      window.dispatchEvent(new Event("portfolio-layout-saved"));
+  function handleSaveWorkForm(event: React.FormEvent) {
+    event.preventDefault();
+    const id = toSlug(workForm.id);
+    const title = workForm.title.trim();
+    const description = workForm.description.trim();
+    const image = workForm.image.trim();
+    const tags = parseTagsInput(workForm.tagsText);
+
+    if (!id) {
+      showNotice("error", "作品ID（英数字とハイフン）を入力してください。");
+      return;
     }
-    setPlacements(initialLayoutForTab(activeTab));
-    const settings = initialSettingsForTab(activeTab);
-    setColumns(settings.columns);
-    setMinRows(settings.minRows);
-    setSelectedId(null);
-    setSaved(false);
+    if (!title) {
+      showNotice("error", "タイトルを入力してください。");
+      return;
+    }
+    if (!image) {
+      showNotice("error", "画像をアップロードするか、画像パスを指定してください。");
+      return;
+    }
+    if (editingWorkId !== id && projectList.some((p) => p.id === id)) {
+      showNotice("error", `作品ID「${id}」はすでに使われています。別のIDを指定してください。`);
+      return;
+    }
+
+    const existingProject = editingWorkId ? projectList.find((p) => p.id === editingWorkId) : undefined;
+    const nextProject: ProjectItem = {
+      type: "project",
+      id,
+      title,
+      description: description || `${title}の作品です。`,
+      ...(workForm.photoSettings.trim() ? { photoSettings: workForm.photoSettings.trim() } : {}),
+      ...(existingProject?.scratchStats ? { scratchStats: existingProject.scratchStats } : {}),
+      image,
+      tags: tags.length > 0 ? tags : [{ label: workForm.category === "Photography" ? "Photo" : workForm.category, color: "" }],
+      category: workForm.category,
+      link: workForm.link.trim() || "#",
+      ...(workForm.blenderTabOnly ? { blenderTabOnly: true } : {}),
+      ...(workForm.photoTabOnly ? { photoTabOnly: true } : {}),
+      ...(existingProject?.scratchTabOnly ? { scratchTabOnly: true } : {}),
+    };
+
+    if (editingWorkId) {
+      setProjectList((prev) => prev.map((p) => (p.id === editingWorkId ? nextProject : p)));
+      if (editingWorkId !== id) {
+        setMainLayout((prev) => ({
+          ...prev,
+          placements: prev.placements.map((p) =>
+            p.id === editingWorkId ? { ...p, id } : p.itemId === editingWorkId ? { ...p, itemId: id } : p,
+          ),
+        }));
+      }
+      setEditingWorkId(id);
+      showNotice("ok", `「${title}」を更新しました。右上の「サイトへ保存」で data.tsx に反映されます。`);
+    } else {
+      setProjectList((prev) => [nextProject, ...prev]);
+      if (workForm.autoPlaceOnMain && !workForm.blenderTabOnly && !workForm.photoTabOnly && workForm.category !== "Web") {
+        setMainLayout((prev) => {
+          const maxR = Math.max(prev.minRows, ...prev.placements.map((p) => p.row + (p.rowSpan ?? 1)));
+          const open = firstOpenCellIn(prev.placements, prev.columns, maxR);
+          if (!open) return prev;
+          return { ...prev, placements: [...prev.placements, { id, ...open }] };
+        });
+      }
+      setEditingWorkId(id);
+      showNotice("ok", `「${title}」を追加しました。右上の「サイトへ保存」で data.tsx に反映されます。`);
+    }
+    setHasUnsavedChanges(true);
   }
 
-  function changeTab(tab: EditableTab) {
-    setActiveTab(tab);
-    setPlacements(initialLayoutForTab(tab));
-    const settings = initialSettingsForTab(tab);
-    setColumns(settings.columns);
-    setMinRows(settings.minRows);
-    setSelectedId(null);
-    setDraggedId(null);
-    setSaved(false);
+  function handleDeleteWork(id: string) {
+    const target = projectList.find((p) => p.id === id);
+    if (!target) return;
+    if (!window.confirm(`「${target.title}」を作品一覧とキャンバス配置から削除しますか？`)) return;
+
+    setProjectList((prev) => prev.filter((p) => p.id !== id));
+    setMainLayout((prev) => ({
+      ...prev,
+      placements: prev.placements.filter((p) => p.id !== id && p.itemId !== id),
+    }));
+    setTabLayouts((prev) => {
+      const next: SavedTabLayouts = {};
+      for (const [key, cfg] of Object.entries(prev)) {
+        if (!cfg) continue;
+        next[key as SubTab] = {
+          ...cfg,
+          placements: cfg.placements.filter((p) => p.id !== id && p.itemId !== id),
+        };
+      }
+      return next;
+    });
+    if (editingWorkId === id) {
+      setEditingWorkId(null);
+      setWorkForm(createEmptyForm("3D"));
+    }
+    if (selectedId === id) setSelectedId(null);
+    setHasUnsavedChanges(true);
+    showNotice("ok", `「${target.title}」を削除しました。「サイトへ保存」で確定します。`);
   }
 
-  const slots = Array.from({ length: columns * rows }, (_, index) => ({
-    column: index % columns,
-    row: Math.floor(index / columns),
-  }));
+  async function saveAllToDataFile() {
+    setSavingToDisk(true);
+    setNotice(null);
+    try {
+      const response = await fetch("/api/editor/save-data", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projects: projectList,
+          gridLayout: {
+            columns: mainLayout.columns,
+            minRows: Math.max(mainLayout.minRows, ...mainLayout.placements.map((p) => p.row + (p.rowSpan ?? 1))),
+            autoFlow: [],
+            tabs: tabLayouts,
+            placements: mainLayout.placements,
+          },
+        }),
+      });
+      const data = (await response.json()) as { ok?: boolean; projectCount?: number; error?: string };
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error || "保存に失敗しました。");
+      }
+      window.localStorage.setItem(SAVED_TAB_LAYOUTS_KEY, JSON.stringify(tabLayouts));
+      window.dispatchEvent(new Event("portfolio-layout-saved"));
+      setHasUnsavedChanges(false);
+      showNotice("ok", `app/data.tsx に保存しました（全 ${data.projectCount} 作品）。ポートフォリオへすぐ反映されます。`);
+    } catch (error) {
+      showNotice("error", error instanceof Error ? error.message : "保存に失敗しました。");
+    } finally {
+      setSavingToDisk(false);
+    }
+  }
 
   const exportSnippet = (() => {
     const formatPlacement = (p: GridPlacement) => {
@@ -295,181 +593,585 @@ export default function LayoutEditorPage() {
     }
   }
 
+  const filteredProjects = useMemo(() => {
+    const q = workSearch.trim().toLowerCase();
+    return projectList.filter((p) => {
+      if (workFilter !== "all" && p.category !== workFilter) return false;
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.id.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        p.tags.some((t) => t.label.toLowerCase().includes(q))
+      );
+    });
+  }, [projectList, workFilter, workSearch]);
+
+  const slots = Array.from({ length: columns * rows }, (_, index) => ({
+    column: index % columns,
+    row: Math.floor(index / columns),
+  }));
+
+  const selectedProject = selected ? projectList.find((p) => p.id === (selected.itemId ?? selected.id)) ?? null : null;
+
   return (
     <main className="layout-editor">
       <header className="layout-editor__header">
         <div>
-          <p className="layout-editor__eyebrow">RYUGEN / PROFILE SITE TOOLS</p>
-          <h1>Grid Layout Editor</h1>
-          <p className="layout-editor__description">タブを切り替えて、作品の並びとサイズを調整します。</p>
+          <p className="layout-editor__eyebrow">RYUGEN / STUDIO CMS</p>
+          <h1>Portfolio Studio Editor</h1>
+          <p className="layout-editor__description">
+            画像のアップロード、作品の登録・編集、キャンバス配置まで一括管理して app/data.tsx へ直接保存できます。
+          </p>
         </div>
         <div className="layout-editor__header-actions">
-          <button type="button" className="layout-editor__button layout-editor__button--quiet" onClick={resetLayout}>初期配置に戻す</button>
-          <Link href="/" className="layout-editor__button layout-editor__button--quiet">ポートフォリオへ戻る</Link>
+          <div className="layout-editor__mode-switch" role="tablist" aria-label="エディタモード">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "layout"}
+              className={mode === "layout" ? "is-active" : ""}
+              onClick={() => setMode("layout")}
+            >
+              レイアウト配置
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "works"}
+              className={mode === "works" ? "is-active" : ""}
+              onClick={() => setMode("works")}
+            >
+              作品・画像管理 ({projectList.length})
+            </button>
+          </div>
+          <button
+            type="button"
+            className={`layout-editor__button layout-editor__button--primary${hasUnsavedChanges ? " is-dirty" : ""}`}
+            onClick={saveAllToDataFile}
+            disabled={savingToDisk}
+          >
+            {savingToDisk ? "保存中..." : hasUnsavedChanges ? "● サイトへ保存 (data.tsx)" : "サイトへ保存 (data.tsx)"}
+          </button>
+          <Link href="/" className="layout-editor__button">ポートフォリオへ戻る</Link>
         </div>
       </header>
 
-      <section className="layout-editor__workspace">
-        <div className="layout-editor__board-panel">
-          <nav className="layout-editor__tab-picker" aria-label="編集するタブ">
-            {EDITABLE_TABS.map((tab) => (
-              <button key={tab.id} type="button" className={activeTab === tab.id ? "is-active" : ""} aria-pressed={activeTab === tab.id} onClick={() => changeTab(tab.id)}>{tab.label}</button>
-            ))}
-          </nav>
-          <div className="layout-editor__board-toolbar">
-            <div>
-              <span className="layout-editor__eyebrow">EXHIBITION CANVAS</span>
-              <p>{placements.length} items <span>/</span> {columns} 列 × {rows} 行</p>
-            </div>
-            {activeTab === "all" && <div className="layout-editor__column-control">
-              <span>列数</span>
-              <button type="button" aria-label="列数を減らす" onClick={() => setColumns((value) => Math.max(minColumns, value - 1))} disabled={columns <= minColumns}>−</button>
-              <strong>{columns}</strong>
-              <button type="button" aria-label="列数を増やす" onClick={() => setColumns((value) => value + 1)}>＋</button>
-            </div>}
-            {activeTab !== "all" && <div className="layout-editor__column-control">
-              <span>列数</span>
-              <button type="button" aria-label="列数を減らす" onClick={() => changeTabColumns(Math.max(1, columns - 1))} disabled={columns <= 1}>−</button>
-              <strong>{columns}</strong>
-              <button type="button" aria-label="列数を増やす" onClick={() => changeTabColumns(columns + 1)}>＋</button>
-              <span>行数</span>
-              <button type="button" aria-label="行数を減らす" onClick={() => changeTabRows(minRows - 1)} disabled={minRows <= minOccupiedRows}>−</button>
-              <strong>{rows}</strong>
-              <button type="button" aria-label="行数を増やす" onClick={() => changeTabRows(rows + 1)}>＋</button>
-            </div>}
-          </div>
+      {notice && (
+        <div className={`layout-editor__notice layout-editor__notice--${notice.kind}`} role="status">
+          <span>{notice.text}</span>
+          <button type="button" aria-label="通知を閉じる" onClick={() => setNotice(null)}>×</button>
+        </div>
+      )}
 
-          <div className="layout-editor__scroll">
-            <div
-              className="layout-editor__grid"
-              style={{ gridTemplateColumns: `repeat(${columns}, minmax(132px, 1fr))`, gridAutoRows: `${CELL_HEIGHT}px` }}
-            >
-              {slots.map(({ column, row }) => {
-                const free = !placements.some((placement) =>
-                  column >= placement.column && column < placement.column + (placement.columnSpan ?? 1) &&
-                  row >= placement.row && row < placement.row + (placement.rowSpan ?? 1),
-                );
-                const acceptsDrop = draggedId ? canPlace(draggedId, column, row) : false;
-                return (
+      {mode === "layout" ? (
+        <section className="layout-editor__workspace">
+          <div className="layout-editor__board-panel">
+            <div className="layout-editor__board-top">
+              <nav className="layout-editor__tab-picker" aria-label="編集するタブ">
+                {EDITABLE_TABS.map((tab) => (
                   <button
+                    key={tab.id}
                     type="button"
-                    key={`slot-${column}-${row}`}
-                    className={`layout-editor__slot${free ? " is-empty" : " is-covered"}${acceptsDrop ? " can-drop" : ""}`}
-                    style={{ gridColumn: column + 1, gridRow: row + 1 }}
-                    aria-label={`列${column + 1}、行${row + 1}${free ? " 空きマス" : " 使用中"}`}
-                    onDragOver={(event) => { if (acceptsDrop) event.preventDefault(); }}
-                    onDrop={(event) => {
-                      event.preventDefault();
-                      const id = event.dataTransfer.getData("text/plain") || draggedId;
-                      if (id) moveTo(id, column, row);
+                    className={activeTab === tab.id ? "is-active" : ""}
+                    aria-pressed={activeTab === tab.id}
+                    onClick={() => {
+                      setActiveTab(tab.id);
+                      setSelectedId(null);
                       setDraggedId(null);
                     }}
-                    onClick={() => {
-                      if (selectedId && free) moveTo(selectedId, column, row);
-                    }}
-                    disabled={!free && !acceptsDrop}
                   >
-                    {free && <span>{column + 1} — {row + 1}</span>}
+                    {tab.label}
                   </button>
-                );
-              })}
-
-              {placements.map((placement) => {
-                const image = imageFor(placement.id, placement.itemId);
-                return (
-                  <button
-                    type="button"
-                    key={placement.id}
-                    draggable
-                    className={`layout-editor__tile${selectedId === placement.id ? " is-selected" : ""}${draggedId === placement.id ? " is-dragging" : ""}`}
-                    style={{
-                      gridColumn: `${placement.column + 1} / span ${placement.columnSpan ?? 1}`,
-                      gridRow: `${placement.row + 1} / span ${placement.rowSpan ?? 1}`,
-                    }}
-                    onClick={() => setSelectedId(placement.id)}
-                    onDragStart={(event) => {
-                      event.dataTransfer.setData("text/plain", placement.id);
-                      event.dataTransfer.effectAllowed = "move";
-                      setDraggedId(placement.id);
-                    }}
-                    onDragEnd={() => setDraggedId(null)}
-                  >
-                    {image ? <Image src={image} alt="" fill sizes="240px" /> : <span className="layout-editor__tile-monogram">{labelFor(placement.id, placement.itemId).slice(0, 2).toUpperCase()}</span>}
-                    <span className="layout-editor__tile-shade" />
-                    <span className="layout-editor__tile-label">{labelFor(placement.id, placement.itemId)}</span>
-                    <span className="layout-editor__tile-coordinate">{placement.column + 1}, {placement.row + 1}</span>
-                  </button>
-                );
-              })}
+                ))}
+              </nav>
+              <button type="button" className="layout-editor__text-button" onClick={resetCurrentTab}>
+                このタブを初期配置に戻す
+              </button>
             </div>
-          </div>
-          <p className="layout-editor__hint">画像をドラッグして移動。選択中の画像は、空きマスをクリックしても移動できます。</p>
-        </div>
 
-        <aside className="layout-editor__sidebar">
-          <section className="layout-editor__card">
-            <p className="layout-editor__eyebrow">SELECTED ITEM</p>
-            {selected ? (
-              <>
-                <h2>{labelFor(selected.id, selected.itemId)}</h2>
-                <p className="layout-editor__coordinates">列 {selected.column + 1} ・ 行 {selected.row + 1}</p>
-                <div className="layout-editor__control-group">
-                  <span>横幅</span>
-                  <button type="button" onClick={() => resizeSelected("columnSpan", -1)} aria-label="横幅を小さく">−</button>
-                  <strong>{selected.columnSpan ?? 1}</strong>
-                  <button type="button" onClick={() => resizeSelected("columnSpan", 1)} aria-label="横幅を大きく">＋</button>
+            <div className="layout-editor__board-toolbar">
+              <div>
+                <span className="layout-editor__eyebrow">EXHIBITION CANVAS</span>
+                <p>{placements.length} items <span>/</span> {columns} 列 × {rows} 行</p>
+              </div>
+              {activeTab === "all" ? (
+                <div className="layout-editor__column-control">
+                  <span>列数</span>
+                  <button type="button" aria-label="列数を減らす" onClick={() => updateCurrentTabState((p) => ({ ...p, columns: Math.max(minColumns, p.columns - 1) }))} disabled={columns <= minColumns}>−</button>
+                  <strong>{columns}</strong>
+                  <button type="button" aria-label="列数を増やす" onClick={() => updateCurrentTabState((p) => ({ ...p, columns: p.columns + 1 }))}>＋</button>
                 </div>
-                <div className="layout-editor__control-group">
-                  <span>高さ</span>
-                  <button type="button" onClick={() => resizeSelected("rowSpan", -1)} aria-label="高さを小さく">−</button>
-                  <strong>{selected.rowSpan ?? 1}</strong>
-                  <button type="button" onClick={() => resizeSelected("rowSpan", 1)} aria-label="高さを大きく">＋</button>
+              ) : (
+                <div className="layout-editor__column-control">
+                  <span>列数</span>
+                  <button type="button" aria-label="列数を減らす" onClick={() => changeTabColumns(Math.max(1, columns - 1))} disabled={columns <= 1}>−</button>
+                  <strong>{columns}</strong>
+                  <button type="button" aria-label="列数を増やす" onClick={() => changeTabColumns(columns + 1)}>＋</button>
+                  <span>行数</span>
+                  <button type="button" aria-label="行数を減らす" onClick={() => changeTabRows(minRows - 1)} disabled={minRows <= minOccupiedRows}>−</button>
+                  <strong>{rows}</strong>
+                  <button type="button" aria-label="行数を増やす" onClick={() => changeTabRows(rows + 1)}>＋</button>
                 </div>
-                <div className="layout-editor__move-controls">
-                  <button type="button" onClick={() => moveTo(selected.id, selected.column, selected.row - 1)}>上へ</button>
-                  <button type="button" onClick={() => moveTo(selected.id, selected.column - 1, selected.row)}>左へ</button>
-                  <button type="button" onClick={() => moveTo(selected.id, selected.column + 1, selected.row)}>右へ</button>
-                  <button type="button" onClick={() => moveTo(selected.id, selected.column, selected.row + 1)}>下へ</button>
-                </div>
-                <button type="button" className="layout-editor__text-button" onClick={duplicateSelected}>カードを複製</button>
-                <button type="button" className="layout-editor__text-button" onClick={unplaceSelected}>カードを削除</button>
-              </>
-            ) : <p className="layout-editor__empty-state">配置したい作品を選択してください。</p>}
-          </section>
+              )}
+            </div>
 
-          <section className="layout-editor__card">
-            <p className="layout-editor__eyebrow">UNPLACED WORKS</p>
-            {unplaced.length ? (
-              <div className="layout-editor__unplaced-list">
-                {unplaced.map((id) => {
-                  const image = imageFor(id);
+            <div className="layout-editor__scroll">
+              <div
+                className="layout-editor__grid"
+                style={{ gridTemplateColumns: `repeat(${columns}, minmax(132px, 1fr))`, gridAutoRows: `${CELL_HEIGHT}px` }}
+              >
+                {slots.map(({ column, row }) => {
+                  const free = !placements.some((placement) =>
+                    column >= placement.column && column < placement.column + (placement.columnSpan ?? 1) &&
+                    row >= placement.row && row < placement.row + (placement.rowSpan ?? 1),
+                  );
+                  const acceptsDrop = draggedId ? canPlace(draggedId, column, row) : false;
                   return (
-                    <button type="button" key={id} onClick={() => addItem(id)}>
-                      <span className="layout-editor__unplaced-thumb">
-                        {image ? <Image src={image} alt="" fill sizes="44px" /> : labelFor(id).slice(0, 2).toUpperCase()}
-                      </span>
-                      <span>{labelFor(id)}</span>
-                      <span aria-hidden="true">＋</span>
+                    <button
+                      type="button"
+                      key={`slot-${column}-${row}`}
+                      className={`layout-editor__slot${free ? " is-empty" : " is-covered"}${acceptsDrop ? " can-drop" : ""}`}
+                      style={{ gridColumn: column + 1, gridRow: row + 1 }}
+                      aria-label={`列${column + 1}、行${row + 1}${free ? " 空きマス" : " 使用中"}`}
+                      onDragOver={(event) => { if (acceptsDrop) event.preventDefault(); }}
+                      onDrop={(event) => {
+                        event.preventDefault();
+                        const id = event.dataTransfer.getData("text/plain") || draggedId;
+                        if (id) moveTo(id, column, row);
+                        setDraggedId(null);
+                      }}
+                      onClick={() => {
+                        if (selectedId && free) moveTo(selectedId, column, row);
+                      }}
+                      disabled={!free && !acceptsDrop}
+                    >
+                      {free && <span>{column + 1} — {row + 1}</span>}
+                    </button>
+                  );
+                })}
+
+                {placements.map((placement) => {
+                  const image = imageFor(placement.id, placement.itemId);
+                  return (
+                    <button
+                      type="button"
+                      key={placement.id}
+                      draggable
+                      className={`layout-editor__tile${selectedId === placement.id ? " is-selected" : ""}${draggedId === placement.id ? " is-dragging" : ""}`}
+                      style={{
+                        gridColumn: `${placement.column + 1} / span ${placement.columnSpan ?? 1}`,
+                        gridRow: `${placement.row + 1} / span ${placement.rowSpan ?? 1}`,
+                      }}
+                      onClick={() => setSelectedId(placement.id)}
+                      onDragStart={(event) => {
+                        event.dataTransfer.setData("text/plain", placement.id);
+                        event.dataTransfer.effectAllowed = "move";
+                        setDraggedId(placement.id);
+                      }}
+                      onDragEnd={() => setDraggedId(null)}
+                    >
+                      {image ? <Image src={image} alt="" fill sizes="240px" /> : <span className="layout-editor__tile-monogram">{labelFor(placement.id, placement.itemId).slice(0, 2).toUpperCase()}</span>}
+                      <span className="layout-editor__tile-shade" />
+                      <span className="layout-editor__tile-label">{labelFor(placement.id, placement.itemId)}</span>
+                      <span className="layout-editor__tile-coordinate">{placement.column + 1}, {placement.row + 1}</span>
                     </button>
                   );
                 })}
               </div>
-            ) : <p className="layout-editor__empty-state">すべての作品が配置されています。</p>}
-          </section>
+            </div>
+            <p className="layout-editor__hint">画像をドラッグして移動。選択中の画像は空きマスをクリックしても移動できます。</p>
+          </div>
 
-          <section className="layout-editor__card layout-editor__export-card">
+          <aside className="layout-editor__sidebar">
+            <section className="layout-editor__card">
+              <p className="layout-editor__eyebrow">SELECTED ITEM</p>
+              {selected ? (
+                <>
+                  <h2>{labelFor(selected.id, selected.itemId)}</h2>
+                  <p className="layout-editor__coordinates">列 {selected.column + 1} ・ 行 {selected.row + 1}</p>
+                  <div className="layout-editor__control-group">
+                    <span>横幅</span>
+                    <button type="button" onClick={() => resizeSelected("columnSpan", -1)} aria-label="横幅を小さく">−</button>
+                    <strong>{selected.columnSpan ?? 1}</strong>
+                    <button type="button" onClick={() => resizeSelected("columnSpan", 1)} aria-label="横幅を大きく">＋</button>
+                  </div>
+                  <div className="layout-editor__control-group">
+                    <span>高さ</span>
+                    <button type="button" onClick={() => resizeSelected("rowSpan", -1)} aria-label="高さを小さく">−</button>
+                    <strong>{selected.rowSpan ?? 1}</strong>
+                    <button type="button" onClick={() => resizeSelected("rowSpan", 1)} aria-label="高さを大きく">＋</button>
+                  </div>
+                  <div className="layout-editor__move-controls">
+                    <button type="button" onClick={() => moveTo(selected.id, selected.column, selected.row - 1)}>上へ</button>
+                    <button type="button" onClick={() => moveTo(selected.id, selected.column - 1, selected.row)}>左へ</button>
+                    <button type="button" onClick={() => moveTo(selected.id, selected.column + 1, selected.row)}>右へ</button>
+                    <button type="button" onClick={() => moveTo(selected.id, selected.column, selected.row + 1)}>下へ</button>
+                  </div>
+                  <div className="layout-editor__selected-actions">
+                    {selectedProject && (
+                      <button
+                        type="button"
+                        className="layout-editor__copy-button"
+                        onClick={() => {
+                          setEditingWorkId(selectedProject.id);
+                          setWorkForm(projectToForm(selectedProject));
+                          setMode("works");
+                        }}
+                      >
+                        作品情報を編集
+                      </button>
+                    )}
+                    <button type="button" className="layout-editor__text-button" onClick={duplicateSelected}>カードを複製</button>
+                    <button type="button" className="layout-editor__text-button" onClick={unplaceSelected}>配置から外す</button>
+                  </div>
+                </>
+              ) : <p className="layout-editor__empty-state">配置したい作品を選択してください。</p>}
+            </section>
+
+            <section className="layout-editor__card">
+              <div className="layout-editor__export-heading">
+                <p className="layout-editor__eyebrow">UNPLACED WORKS</p>
+                <button
+                  type="button"
+                  className="layout-editor__text-button"
+                  style={{ marginTop: 0 }}
+                  onClick={() => {
+                    setEditingWorkId(null);
+                    setWorkForm(createEmptyForm("3D"));
+                    setMode("works");
+                  }}
+                >
+                  ＋ 新規アップロード
+                </button>
+              </div>
+              {unplaced.length ? (
+                <div className="layout-editor__unplaced-list">
+                  {unplaced.map((id) => {
+                    const image = imageFor(id);
+                    return (
+                      <button type="button" key={id} onClick={() => addItem(id)}>
+                        <span className="layout-editor__unplaced-thumb">
+                          {image ? <Image src={image} alt="" fill sizes="44px" /> : labelFor(id).slice(0, 2).toUpperCase()}
+                        </span>
+                        <span>{labelFor(id)}</span>
+                        <span aria-hidden="true">＋</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : <p className="layout-editor__empty-state">すべての作品が配置されています。</p>}
+            </section>
+
+            <section className="layout-editor__card layout-editor__export-card">
+              <div className="layout-editor__export-heading">
+                <div><p className="layout-editor__eyebrow">EXPORT SNIPPET</p><h2>配置コード</h2></div>
+                <button type="button" className="layout-editor__copy-button" onClick={copyExportSnippet}>{copiedCode ? "コピーしました" : "コピー"}</button>
+              </div>
+              <p className="layout-editor__export-help">上部の「サイトへ保存」で自動反映されます。手動で控えたい場合は下のコードをコピーできます。</p>
+              <textarea readOnly value={exportSnippet} aria-label="data.tsx 用の配置コード" />
+            </section>
+          </aside>
+        </section>
+      ) : (
+        <section className="layout-editor__works-workspace">
+          <div className="layout-editor__board-panel">
+            <div className="layout-editor__works-toolbar">
+              <div className="layout-editor__tab-picker" style={{ marginBottom: 0 }}>
+                {[
+                  { id: "all", label: `すべて (${projectList.length})` },
+                  { id: "3D", label: "Blender" },
+                  { id: "Photography", label: "写真" },
+                  { id: "Scratch", label: "Scratch" },
+                  { id: "Web", label: "Web" },
+                ].map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={workFilter === cat.id ? "is-active" : ""}
+                    onClick={() => setWorkFilter(cat.id)}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+              <div className="layout-editor__works-search-row">
+                <input
+                  type="search"
+                  className="layout-editor__input"
+                  placeholder="タイトル・ID・タグで検索..."
+                  value={workSearch}
+                  onChange={(e) => setWorkSearch(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="layout-editor__copy-button"
+                  onClick={() => {
+                    setEditingWorkId(null);
+                    setWorkForm(createEmptyForm(workFilter === "all" ? "3D" : workFilter));
+                  }}
+                >
+                  ＋ 新しい作品
+                </button>
+              </div>
+            </div>
+
+            <div className="layout-editor__works-grid">
+              {filteredProjects.map((project) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  className={`layout-editor__work-card${editingWorkId === project.id ? " is-selected" : ""}`}
+                  onClick={() => {
+                    setEditingWorkId(project.id);
+                    setWorkForm(projectToForm(project));
+                  }}
+                >
+                  <div className="layout-editor__work-thumb">
+                    <Image src={project.image} alt={project.title} fill sizes="200px" />
+                    <span className="layout-editor__work-badge">{project.category}</span>
+                  </div>
+                  <div className="layout-editor__work-meta">
+                    <strong>{project.title}</strong>
+                    <code>{project.id}</code>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <aside className="layout-editor__card layout-editor__form-panel">
             <div className="layout-editor__export-heading">
-              <div><p className="layout-editor__eyebrow">SAVE LAYOUT</p><h2>配置を保存</h2></div>
-              <button type="button" className="layout-editor__copy-button" onClick={saveLayout} disabled={activeTab === "all"}>{saved ? "保存しました" : "このタブに保存"}</button>
+              <div>
+                <p className="layout-editor__eyebrow">{editingWorkId ? "EDIT WORK" : "NEW WORK"}</p>
+                <h2>{editingWorkId ? "作品を編集" : "新規アップロード・登録"}</h2>
+              </div>
+              {editingWorkId && (
+                <button
+                  type="button"
+                  className="layout-editor__text-button"
+                  style={{ marginTop: 0 }}
+                  onClick={() => {
+                    setEditingWorkId(null);
+                    setWorkForm(createEmptyForm("3D"));
+                  }}
+                >
+                  新規モードへ
+                </button>
+              )}
             </div>
-            <p className="layout-editor__export-help">{activeTab === "all" ? "メイン画面の配置は下のコードを app/data.tsx の gridLayout に貼り付けて反映できます。" : "保存するとこのブラウザーのポートフォリオに反映されます。永続化する場合は下のコードを app/data.tsx の gridLayout.tabs に貼り付けてください。"}</p>
-            <textarea readOnly value={exportSnippet} aria-label="data.tsx 用の配置コード" />
-            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
-              <button type="button" className="layout-editor__copy-button" onClick={copyExportSnippet}>{copiedCode ? "コピーしました" : "コードをコピー"}</button>
-            </div>
-          </section>
-        </aside>
-      </section>
+
+            <form className="layout-editor__form" onSubmit={handleSaveWorkForm}>
+              <div
+                className={`layout-editor__dropzone${isDraggingFile ? " is-dragging" : ""}`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingFile(true);
+                }}
+                onDragLeave={() => setIsDraggingFile(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDraggingFile(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) void handleFileUpload(file);
+                }}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleFileUpload(file);
+                    e.target.value = "";
+                  }}
+                />
+                {workForm.image ? (
+                  <div className="layout-editor__dropzone-preview">
+                    <Image src={workForm.image} alt="プレビュー" fill sizes="320px" style={{ objectFit: "contain" }} />
+                  </div>
+                ) : null}
+                <p className="layout-editor__dropzone-text">
+                  {uploading
+                    ? "アップロード中..."
+                    : workForm.image
+                      ? "クリックまたはドロップで画像を差し替え"
+                      : "ここに画像をドロップ、またはクリックして選択 (PNG / JPG / WebP)"}
+                </p>
+              </div>
+
+              <label className="layout-editor__field">
+                <span>カテゴリー</span>
+                <select
+                  className="layout-editor__input"
+                  value={workForm.category}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    setWorkForm((prev) => ({
+                      ...prev,
+                      category: nextCat,
+                      tagsText: editingWorkId ? prev.tagsText : (WORK_CATEGORIES.find((c) => c.value === nextCat)?.defaultTags ?? prev.tagsText),
+                      autoPlaceOnMain: nextCat !== "Web",
+                    }));
+                  }}
+                >
+                  {WORK_CATEGORIES.map((cat) => (
+                    <option key={cat.value} value={cat.value}>{cat.label}</option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="layout-editor__field">
+                <span>作品ID（ファイル名・識別子：半角英小文字・数字・ハイフン）</span>
+                <input
+                  type="text"
+                  className="layout-editor__input"
+                  placeholder="例: sunset-mountain"
+                  value={workForm.id}
+                  onChange={(e) => setWorkForm((prev) => ({ ...prev, id: e.target.value }))}
+                  required
+                />
+              </label>
+
+              <label className="layout-editor__field">
+                <span>タイトル</span>
+                <input
+                  type="text"
+                  className="layout-editor__input"
+                  placeholder="例: 夕暮れの稜線"
+                  value={workForm.title}
+                  onChange={(e) => setWorkForm((prev) => ({ ...prev, title: e.target.value }))}
+                  required
+                />
+              </label>
+
+              <label className="layout-editor__field">
+                <span>説明文</span>
+                <textarea
+                  className="layout-editor__input"
+                  rows={3}
+                  placeholder="作品のこだわりや背景を1〜2行で入力"
+                  value={workForm.description}
+                  onChange={(e) => setWorkForm((prev) => ({ ...prev, description: e.target.value }))}
+                />
+              </label>
+
+              <label className="layout-editor__field">
+                <span>画像パス</span>
+                <input
+                  type="text"
+                  className="layout-editor__input"
+                  placeholder="/works/blender/example.png"
+                  value={workForm.image}
+                  onChange={(e) => setWorkForm((prev) => ({ ...prev, image: e.target.value }))}
+                  required
+                />
+              </label>
+
+              {workForm.category === "Photography" && (
+                <label className="layout-editor__field">
+                  <span>撮影設定 (任意)</span>
+                  <input
+                    type="text"
+                    className="layout-editor__input"
+                    placeholder="例: ISO 100 · SS 1/400秒 · F8 · 24mm"
+                    value={workForm.photoSettings}
+                    onChange={(e) => setWorkForm((prev) => ({ ...prev, photoSettings: e.target.value }))}
+                  />
+                </label>
+              )}
+
+              <label className="layout-editor__field">
+                <span>外部リンク URL (任意・空欄はリンクなし)</span>
+                <input
+                  type="url"
+                  className="layout-editor__input"
+                  placeholder="https://..."
+                  value={workForm.link}
+                  onChange={(e) => setWorkForm((prev) => ({ ...prev, link: e.target.value }))}
+                />
+              </label>
+
+              <label className="layout-editor__field">
+                <span>タグ（カンマ区切り）</span>
+                <input
+                  type="text"
+                  className="layout-editor__input"
+                  placeholder="Blender, 3D Art"
+                  value={workForm.tagsText}
+                  onChange={(e) => setWorkForm((prev) => ({ ...prev, tagsText: e.target.value }))}
+                />
+                <div className="layout-editor__tag-presets">
+                  {PRESET_TAGS.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => {
+                        const current = parseTagsInput(workForm.tagsText).map((t) => t.label);
+                        if (!current.includes(tag)) {
+                          setWorkForm((prev) => ({ ...prev, tagsText: [...current, tag].join(", ") }));
+                        }
+                      }}
+                    >
+                      + {tag}
+                    </button>
+                  ))}
+                </div>
+              </label>
+
+              <div className="layout-editor__checkboxes">
+                {workForm.category === "3D" && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={workForm.blenderTabOnly}
+                      onChange={(e) => setWorkForm((prev) => ({ ...prev, blenderTabOnly: e.target.checked }))}
+                    />
+                    <span>Blenderタブ専用（メインの「すべて」には出さない）</span>
+                  </label>
+                )}
+                {workForm.category === "Photography" && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={workForm.photoTabOnly}
+                      onChange={(e) => setWorkForm((prev) => ({ ...prev, photoTabOnly: e.target.checked }))}
+                    />
+                    <span>写真タブ専用（メインの「すべて」には出さない）</span>
+                  </label>
+                )}
+                {!editingWorkId && workForm.category !== "Web" && !workForm.blenderTabOnly && !workForm.photoTabOnly && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={workForm.autoPlaceOnMain}
+                      onChange={(e) => setWorkForm((prev) => ({ ...prev, autoPlaceOnMain: e.target.checked }))}
+                    />
+                    <span>追加時にメインキャンバスの空きマスへ自動配置する</span>
+                  </label>
+                )}
+              </div>
+
+              <div className="layout-editor__form-actions">
+                <button type="submit" className="layout-editor__button layout-editor__button--primary" disabled={uploading}>
+                  {editingWorkId ? "この作品を反映" : "作品一覧へ追加"}
+                </button>
+                {editingWorkId && (
+                  <button
+                    type="button"
+                    className="layout-editor__button layout-editor__button--danger"
+                    onClick={() => handleDeleteWork(editingWorkId)}
+                  >
+                    作品を削除
+                  </button>
+                )}
+              </div>
+            </form>
+          </aside>
+        </section>
+      )}
     </main>
   );
 }

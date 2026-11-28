@@ -1,17 +1,26 @@
 import type { ReactNode } from "react";
 
+export type ScratchStats = {
+  views: number;
+  loves: number;
+  favorites: number;
+  remixes: number;
+};
+
 export type ProjectItem = {
   type: "project";
   id: string;
   title: string;
   description: string;
   photoSettings?: string;
+  scratchStats?: ScratchStats;
   image: string;
   tags: { label: string; color: string }[];
   category: string;
   link: string;
   blenderTabOnly?: boolean;
   photoTabOnly?: boolean;
+  scratchTabOnly?: boolean;
 };
 
 export type SocialLinkItem = {
