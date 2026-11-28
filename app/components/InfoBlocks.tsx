@@ -14,6 +14,7 @@ export const CellContent = memo(function CellContent({
   onProjectSelect,
   audioAnalyser,
   soundEnabled,
+  onAudioToggle,
   brandVariant,
   presentation = "canvas",
   spotlightOn = false,
@@ -24,6 +25,7 @@ export const CellContent = memo(function CellContent({
   onProjectSelect: (project: ProjectItem, trigger: HTMLButtonElement) => void;
   audioAnalyser: AnalyserNode | null;
   soundEnabled: boolean;
+  onAudioToggle?: () => void;
   brandVariant?: string;
   presentation?: "canvas" | "list";
   spotlightOn?: boolean;
@@ -43,7 +45,7 @@ export const CellContent = memo(function CellContent({
     case "apps":
       return <FavoriteAppsCell />;
     case "visualizer":
-      return <AudioVisualizerCell analyser={audioAnalyser} isPlaying={soundEnabled} animate={presentation !== "list" || soundEnabled} />;
+      return <AudioVisualizerCell analyser={audioAnalyser} isPlaying={soundEnabled} animate={presentation !== "list" || soundEnabled} onToggle={onAudioToggle} />;
     case "spacer":
       return <SpacerCell />;
     case "status":
@@ -126,24 +128,68 @@ function ProjectCell({
 export function ProjectLightbox({
   item,
   onClose,
+  onPrev,
+  onNext,
+  positionLabel,
 }: {
   item: ProjectItem;
   onClose: () => void;
+  onPrev?: () => void;
+  onNext?: () => void;
+  positionLabel?: string;
 }) {
+  const panelRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const currentImageRef = useRef(item.image);
-  currentImageRef.current = item.image;
   const [imageState, setImageState] = useState<{ src: string; status: "loaded" | "error" } | null>(null);
   const imageLoaded = imageState?.src === item.image && imageState.status === "loaded";
   const imageFailed = imageState?.src === item.image && imageState.status === "error";
 
   useEffect(() => {
+    currentImageRef.current = item.image;
+  }, [item.image]);
+
+  useEffect(() => {
     closeButtonRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "ArrowLeft" && onPrev) {
+        event.preventDefault();
+        onPrev();
+        return;
+      }
+      if (event.key === "ArrowRight" && onNext) {
+        event.preventDefault();
+        onNext();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const panel = panelRef.current;
+      if (!panel) return;
+      const focusable = Array.from(
+        panel.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'),
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onPrev, onNext]);
 
   return (
     <div className="project-lightbox" onClick={onClose}>
       <section
+        ref={panelRef}
         className="project-lightbox__panel"
         role="dialog"
         aria-modal="true"
@@ -160,6 +206,26 @@ export function ProjectLightbox({
           <span aria-hidden="true">×</span>
         </button>
         <div className="project-lightbox__media">
+          {onPrev && (
+            <button
+              type="button"
+              className="project-lightbox__nav project-lightbox__nav--prev"
+              aria-label="前の作品"
+              onClick={onPrev}
+            >
+              <span aria-hidden="true">‹</span>
+            </button>
+          )}
+          {onNext && (
+            <button
+              type="button"
+              className="project-lightbox__nav project-lightbox__nav--next"
+              aria-label="次の作品"
+              onClick={onNext}
+            >
+              <span aria-hidden="true">›</span>
+            </button>
+          )}
           {!imageLoaded && (
             <div className="project-lightbox__loader" role="status" aria-live="polite">
               {imageFailed ? (
@@ -177,7 +243,7 @@ export function ProjectLightbox({
             src={item.image}
             alt={item.title}
             fill
-            quality={100}
+            quality={90}
             sizes="(max-width: 760px) 94vw, 1100px"
             className={`project-lightbox__image${imageLoaded ? " is-loaded" : ""}`}
             style={{ objectFit: "contain" }}
@@ -191,14 +257,16 @@ export function ProjectLightbox({
         </div>
         <div className="project-lightbox__content">
           <div className="project-lightbox__heading">
-            <span className="cell-eyebrow">{item.category} / SELECTED WORK</span>
+            <span className="cell-eyebrow">
+              {item.category} / SELECTED WORK{positionLabel ? ` · ${positionLabel}` : ""}
+            </span>
             <h2 id="project-lightbox-title">{item.title}</h2>
             <p>{item.description}</p>
             {item.photoSettings && <p className="cell-project__photo-settings">{item.photoSettings}</p>}
           </div>
           <div className="cell-project__tags">
             {item.tags.map((tag) => (
-              <span key={tag.label} className="cell-tag">{tag.label}</span>
+              <span key={tag.label} className={`cell-tag${tag.color ? ` cell-tag--${tag.color}` : ""}`}>{tag.label}</span>
             ))}
           </div>
           {item.link !== "#" && (
@@ -337,7 +405,17 @@ function FavoriteAppsCell() {
 }
 
 /* ── Audio Visualizer ── */
-function AudioVisualizerCell({ analyser, isPlaying, animate }: { analyser: AnalyserNode | null; isPlaying: boolean; animate: boolean }) {
+function AudioVisualizerCell({
+  analyser,
+  isPlaying,
+  animate,
+  onToggle,
+}: {
+  analyser: AnalyserNode | null;
+  isPlaying: boolean;
+  animate: boolean;
+  onToggle?: () => void;
+}) {
   const barsRef = useRef<SVGGElement>(null);
   const barCount = 48;
   const innerRadius = 44;
@@ -375,8 +453,14 @@ function AudioVisualizerCell({ analyser, isPlaying, animate }: { analyser: Analy
   }, [analyser, animate, isPlaying]);
 
   return (
-    <div className="audio-visualizer" aria-hidden="true">
-      <svg className="audio-visualizer__shape" viewBox="-90 -90 180 180" focusable="false">
+    <button
+      type="button"
+      className={`audio-visualizer${isPlaying ? " is-playing" : ""}`}
+      aria-label={isPlaying ? "BGMを停止" : "BGMを再生"}
+      aria-pressed={isPlaying}
+      onClick={onToggle}
+    >
+      <svg className="audio-visualizer__shape" viewBox="-90 -90 180 180" focusable="false" aria-hidden="true">
         <circle className="audio-visualizer__guide" r={innerRadius - 2} />
         <circle className="audio-visualizer__guide audio-visualizer__guide--outer" r={innerRadius + 32} />
         <g ref={barsRef} className="audio-visualizer__spectrum">
@@ -384,7 +468,8 @@ function AudioVisualizerCell({ analyser, isPlaying, animate }: { analyser: Analy
         </g>
         <circle className="audio-visualizer__core" r="2" />
       </svg>
-    </div>
+      <span className="audio-visualizer__caption" aria-hidden="true">{isPlaying ? "AMBIENT · ON" : "CLICK TO PLAY"}</span>
+    </button>
   );
 }
 
@@ -589,9 +674,17 @@ function CountdownCell() {
   );
 }
 
-/* ── Quote ── */
+/* ── Quote / Now ── */
 function QuoteCell() {
-  return <div className="cell-info cell-quote" aria-hidden="true" />;
+  return (
+    <div className="cell-info cell-quote">
+      <span className="cell-eyebrow">05 / NOW</span>
+      <h2>Exploring</h2>
+      <p>
+        Blenderでの3DCG表現と、AIを取り入れた実用的なWebツール制作を並行して探求しています。
+      </p>
+    </div>
+  );
 }
 
 /* ── Brand ── */

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef, useCallback, useMemo, type CSSProperties } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore, type CSSProperties } from "react";
 import Script from "next/script";
 import { GridItem, ProjectItem } from "./types";
 import { gridLayout, itemsRegistry, projects, socialLinks } from "./data";
@@ -99,7 +99,7 @@ function buildMobileItems(category: GridCategory): GridItem[] {
   const profileItems = ["about", "skills", "specs", "apps", "visualizer"]
     .map((id) => itemsRegistry[id])
     .filter((item): item is GridItem => Boolean(item));
-  const closingItems = ["iss", "countdown", "status", "quote", "stat"]
+  const closingItems = ["iss", "countdown", "quote"]
     .map((id) => itemsRegistry[id])
     .filter((item): item is GridItem => Boolean(item));
 
@@ -478,9 +478,9 @@ function GalleryCursor() {
    ════════════════════════════════════════════ */
 export default function PortfolioPage() {
   /* ── State ── */
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
   const [isLoaded, setIsLoaded] = useState(false);
-  const [, setTick] = useState(0);        // forces re-render
+  const [cameraState, setCameraState] = useState({ x: 0, y: 0, zoom: 1 });
   const [isDragging, setIsDragging] = useState(false);
   const [hintVisible, setHintVisible] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(false);
@@ -573,11 +573,6 @@ export default function PortfolioPage() {
     });
   }, [showMobileList]);
 
-  useEffect(() => {
-    cameraRef.current = getBrandCameraTarget(vpSize.w / zoomRef.current, vpSize.h / zoomRef.current);
-    setTick((tick) => tick + 1);
-  }, [displayCategory, vpSize.w, vpSize.h]);
-
   /* ── Refs ── */
   const canvasRef = useRef<HTMLDivElement>(null);
   const cameraRef = useRef({ x: 0, y: 0 });
@@ -615,9 +610,18 @@ export default function PortfolioPage() {
   const hasScrolledRef = useRef(false);
   const brandTapRef = useRef({ count: 0, lastAt: 0 });
 
+  const syncCameraState = useCallback(() => {
+    setCameraState({ x: cameraRef.current.x, y: cameraRef.current.y, zoom: zoomRef.current });
+  }, []);
+
+  useEffect(() => {
+    cameraRef.current = getBrandCameraTarget(vpSize.w / zoomRef.current, vpSize.h / zoomRef.current);
+    syncCameraState();
+  }, [displayCategory, syncCameraState, vpSize.w, vpSize.h]);
+
   /* ── Mount ── */
   useEffect(() => {
-    setMounted(true);
+    const ambientAudio = ambientAudioRef.current;
     const update = () => {
       setVpSize({ w: window.innerWidth, h: window.innerHeight });
       setIsMobileViewport(window.matchMedia("(max-width: 767px)").matches);
@@ -625,26 +629,38 @@ export default function PortfolioPage() {
     update();
     // Center the brand tile on the viewport when the site opens.
     cameraRef.current = getBrandCameraTarget(window.innerWidth / zoomRef.current, window.innerHeight / zoomRef.current);
-    setTick((t) => t + 1);
+    syncCameraState();
     window.addEventListener("resize", update);
+
+    let alreadySeen = false;
+    try {
+      alreadySeen = window.sessionStorage.getItem("portfolio-intro-seen") === "1";
+    } catch {
+      alreadySeen = false;
+    }
 
     const loadingTimer = setTimeout(() => {
       setIsLoaded(true);
-    }, 1200);
+      try {
+        window.sessionStorage.setItem("portfolio-intro-seen", "1");
+      } catch {
+        // Ignore storage errors in restricted browsing modes.
+      }
+    }, alreadySeen ? 0 : 650);
 
     return () => {
       window.removeEventListener("resize", update);
       clearTimeout(loadingTimer);
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       if (audioFadeFrameRef.current !== null) cancelAnimationFrame(audioFadeFrameRef.current);
-      ambientAudioRef.current?.pause();
+      ambientAudio?.pause();
       if (audioContextRef.current) void audioContextRef.current.close();
       if (categoryTransitionTimerRef.current !== null) window.clearTimeout(categoryTransitionTimerRef.current);
       if (suppressClickTimerRef.current !== null) {
         window.clearTimeout(suppressClickTimerRef.current);
       }
     };
-  }, []);
+  }, [syncCameraState]);
 
   useEffect(() => {
     if (!activeProject) {
@@ -743,10 +759,7 @@ export default function PortfolioPage() {
     audioFadeFrameRef.current = requestAnimationFrame(step);
   }, []);
 
-  const toggleAmbientAudio = useCallback(async () => {
-    const audio = ambientAudioRef.current;
-    if (!audio) return;
-
+  const ensureAudioAnalyser = useCallback(async (audio: HTMLAudioElement) => {
     if (!audioAnalyserRef.current && typeof window.AudioContext !== "undefined") {
       try {
         const context = new AudioContext();
@@ -766,6 +779,13 @@ export default function PortfolioPage() {
     if (audioContextRef.current?.state === "suspended") {
       await audioContextRef.current.resume().catch(() => undefined);
     }
+  }, []);
+
+  const toggleAmbientAudio = useCallback(async () => {
+    const audio = ambientAudioRef.current;
+    if (!audio) return;
+
+    await ensureAudioAnalyser(audio);
 
     if (audioFadeFrameRef.current !== null) {
       cancelAnimationFrame(audioFadeFrameRef.current);
@@ -784,7 +804,7 @@ export default function PortfolioPage() {
       audio.pause();
       setSoundEnabled(false);
     }
-  }, [fadeAmbientAudio, soundEnabled]);
+  }, [ensureAudioAnalyser, fadeAmbientAudio, soundEnabled]);
 
   useEffect(() => {
     if (!mounted) return;
@@ -798,6 +818,7 @@ export default function PortfolioPage() {
         audio.pause();
         return;
       }
+      void ensureAudioAnalyser(audio);
       setSoundEnabled(true);
     }).catch(() => {
       audio.pause();
@@ -812,7 +833,7 @@ export default function PortfolioPage() {
       }
       audio.pause();
     };
-  }, [mounted]);
+  }, [ensureAudioAnalyser, mounted]);
 
   useEffect(() => {
     const audio = ambientAudioRef.current;
@@ -892,13 +913,13 @@ export default function PortfolioPage() {
 
       cameraRef.current.x -= velRef.current.x;
       cameraRef.current.y -= velRef.current.y;
-      setTick((t) => t + 1);
+      syncCameraState();
       rafRef.current = requestAnimationFrame(animate);
     };
 
     momentumFrictionRef.current = friction;
     rafRef.current = requestAnimationFrame(animate);
-  }, []);
+  }, [syncCameraState]);
 
   /* ── Wheel ── */
   const handleWheel = useCallback(
@@ -921,7 +942,7 @@ export default function PortfolioPage() {
         });
         zoomRef.current = transform.zoom;
         cameraRef.current = transform.camera;
-        setTick((t) => t + 1);
+        syncCameraState();
         return;
       }
       const dx = (e.deltaX || (e.shiftKey ? e.deltaY : 0)) * WHEEL_SPEED;
@@ -929,7 +950,7 @@ export default function PortfolioPage() {
       if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
         cameraRef.current.x += dx / zoomRef.current;
         cameraRef.current.y += dy / zoomRef.current;
-        setTick((t) => t + 1);
+        syncCameraState();
       } else {
         const wheelInertia = 0.16;
         velRef.current.x -= (dx / zoomRef.current) * wheelInertia;
@@ -942,7 +963,7 @@ export default function PortfolioPage() {
         setHintVisible(false);
       }
     },
-    [startMomentum],
+    [startMomentum, syncCameraState],
   );
 
   useEffect(() => {
@@ -1025,7 +1046,7 @@ export default function PortfolioPage() {
       zoomRef.current = transform.zoom;
       cameraRef.current = transform.camera;
       velRef.current = { x: 0, y: 0 };
-      setTick((tick) => tick + 1);
+      syncCameraState();
       return;
     }
 
@@ -1049,8 +1070,8 @@ export default function PortfolioPage() {
       y: (e.clientY - lastMouseRef.current.y) / dt * 16 / gesture.startZoom,
     };
     lastMouseRef.current = { x: e.clientX, y: e.clientY, t: now };
-    setTick((tick) => tick + 1);
-  }, []);
+    syncCameraState();
+  }, [syncCameraState]);
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {
     const previousGesture = gestureRef.current;
@@ -1081,9 +1102,72 @@ export default function PortfolioPage() {
     }
   }, [isMobileViewport, startMomentum]);
 
+  const resetCamera = useCallback(() => {
+    playUiSound();
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    velRef.current = { x: 0, y: 0 };
+    zoomRef.current = 1;
+    cameraRef.current = getBrandCameraTarget(vpSize.w, vpSize.h);
+    syncCameraState();
+  }, [playUiSound, syncCameraState, vpSize.h, vpSize.w]);
+
+  const resetZoom = useCallback(() => {
+    playUiSound();
+    const transform = getAnchoredZoomTransform({
+      camera: cameraRef.current,
+      startZoom: zoomRef.current,
+      requestedZoom: 1,
+      startAnchor: { x: vpSize.w / 2, y: vpSize.h / 2 },
+      nextAnchor: { x: vpSize.w / 2, y: vpSize.h / 2 },
+      viewportOrigin: { x: 0, y: 0 },
+      minZoom: MIN_CANVAS_ZOOM,
+      maxZoom: MAX_CANVAS_ZOOM,
+    });
+    zoomRef.current = transform.zoom;
+    cameraRef.current = transform.camera;
+    syncCameraState();
+  }, [playUiSound, syncCameraState, vpSize.h, vpSize.w]);
+
+  const categoryProjects = useMemo(() => {
+    const source = isMobile
+      ? mobileItems
+      : filteredGrid.items.filter((tile): tile is GridTile => Boolean(tile)).map((tile) => tile.item);
+    const seen = new Set<string>();
+    const list: ProjectItem[] = [];
+    for (const item of source) {
+      if (item.type === "project" && !seen.has(item.id)) {
+        seen.add(item.id);
+        list.push(item);
+      }
+    }
+    return list;
+  }, [filteredGrid.items, isMobile, mobileItems]);
+
+  const activeProjectIndex = activeProject
+    ? categoryProjects.findIndex((project) => project.id === activeProject.id)
+    : -1;
+
+  const showPrevProject = useCallback(() => {
+    if (categoryProjects.length < 2 || activeProjectIndex < 0) return;
+    playUiSound();
+    const prevIndex = (activeProjectIndex - 1 + categoryProjects.length) % categoryProjects.length;
+    setActiveProject(categoryProjects[prevIndex]);
+  }, [activeProjectIndex, categoryProjects, playUiSound]);
+
+  const showNextProject = useCallback(() => {
+    if (categoryProjects.length < 2 || activeProjectIndex < 0) return;
+    playUiSound();
+    const nextIndex = (activeProjectIndex + 1) % categoryProjects.length;
+    setActiveProject(categoryProjects[nextIndex]);
+  }, [activeProjectIndex, categoryProjects, playUiSound]);
+
   /* ── Calculate visible cells ── */
-  const cam = cameraRef.current;
-  const zoom = zoomRef.current;
+  const cam = cameraState;
+  const zoom = cameraState.zoom;
+  const zoomPercent = Math.round(zoom * 100);
   const particleParallaxStyle = {
     "--particle-far-x": `${(-cam.x * zoom * 0.08).toFixed(2)}px`,
     "--particle-far-y": `${(-cam.y * zoom * 0.08).toFixed(2)}px`,
@@ -1109,7 +1193,7 @@ export default function PortfolioPage() {
       const wRow = mod(row, filteredGrid.rows);
       const idx = wRow * filteredGrid.columns + wCol;
       if (idx >= filteredGrid.items.length) continue;
-      
+
       const tile = filteredGrid.items[idx];
       if (!tile) continue;
 
@@ -1126,7 +1210,7 @@ export default function PortfolioPage() {
       const edgeDistance = Math.min(cx, cy, vpSize.w - cx, vpSize.h - cy);
       const edgeT = Math.max(0, Math.min(1, (105 - edgeDistance) / 105));
       const edgeStrength = edgeT * edgeT;
-      const blur = 4 * edgeStrength;
+      const blur = isMobileViewport ? 0 : 4 * edgeStrength;
       const brightness = 1 - 0.24 * edgeStrength;
       const opacity = 1 - 0.06 * edgeStrength;
 
@@ -1143,7 +1227,10 @@ export default function PortfolioPage() {
       });
     }
   }
-  visibleCellsRef.current = visibleCells;
+
+  useEffect(() => {
+    visibleCellsRef.current = visibleCells;
+  });
 
   return (
     <>
@@ -1292,16 +1379,38 @@ export default function PortfolioPage() {
             src="/audio/light-switch.mp3"
             preload="auto"
           />
-          {!isMobile && <button
-            type="button"
-            className={`ambient-audio${soundEnabled ? " is-playing" : ""}`}
-            aria-label={soundEnabled ? "BGMを停止" : "BGMを再生"}
-            aria-pressed={soundEnabled}
-            onClick={toggleAmbientAudio}
-          >
-            <span className="ambient-audio__indicator" aria-hidden="true" />
-            <span>{soundEnabled ? "SOUND ON" : "SOUND OFF"}</span>
-          </button>}
+          {!isMobile && (
+            <div className="canvas-controls">
+              {zoomPercent !== 100 && (
+                <button
+                  type="button"
+                  className="canvas-control-btn"
+                  aria-label="ズームを100%に戻す"
+                  onClick={resetZoom}
+                >
+                  {zoomPercent}%
+                </button>
+              )}
+              <button
+                type="button"
+                className="canvas-control-btn"
+                aria-label="中央のRYUGENタイトルへ戻る"
+                onClick={resetCamera}
+              >
+                CENTER
+              </button>
+              <button
+                type="button"
+                className={`ambient-audio${soundEnabled ? " is-playing" : ""}`}
+                aria-label={soundEnabled ? "BGMを停止" : "BGMを再生"}
+                aria-pressed={soundEnabled}
+                onClick={toggleAmbientAudio}
+              >
+                <span className="ambient-audio__indicator" aria-hidden="true" />
+                <span>{soundEnabled ? "SOUND ON" : "SOUND OFF"}</span>
+              </button>
+            </div>
+          )}
 
           {isMobile && (
             <header className="mobile-header">
@@ -1414,7 +1523,7 @@ export default function PortfolioPage() {
                     }}
                   >
                     <div className="canvas-cell__reveal">
-                      <CellContent item={item} imageSizes={`${Math.ceil(w)}px`} onProjectSelect={selectProject} audioAnalyser={audioAnalyser} soundEnabled={soundEnabled} brandVariant={displayCategory} spotlightOn={spotlightModeOn} onSpotlightToggle={toggleSpotlightMode} />
+                      <CellContent item={item} imageSizes={`${Math.ceil(w)}px`} onProjectSelect={selectProject} audioAnalyser={audioAnalyser} soundEnabled={soundEnabled} onAudioToggle={toggleAmbientAudio} brandVariant={displayCategory} spotlightOn={spotlightModeOn} onSpotlightToggle={toggleSpotlightMode} />
                     </div>
                   </div>
                 ))}
@@ -1442,6 +1551,7 @@ export default function PortfolioPage() {
                         onProjectSelect={selectProject}
                         audioAnalyser={audioAnalyser}
                         soundEnabled={soundEnabled}
+                        onAudioToggle={toggleAmbientAudio}
                         brandVariant={displayCategory}
                         spotlightOn={spotlightModeOn}
                         onSpotlightToggle={toggleSpotlightMode}
@@ -1478,6 +1588,7 @@ export default function PortfolioPage() {
                           onProjectSelect={selectProject}
                           audioAnalyser={audioAnalyser}
                           soundEnabled={soundEnabled}
+                          onAudioToggle={toggleAmbientAudio}
                           brandVariant={displayCategory}
                           presentation="list"
                           spotlightOn={spotlightModeOn}
@@ -1496,7 +1607,17 @@ export default function PortfolioPage() {
         </>
       )}
       {activeProject && (
-        <ProjectLightbox item={activeProject} onClose={() => setActiveProject(null)} />
+        <ProjectLightbox
+          item={activeProject}
+          onClose={() => setActiveProject(null)}
+          onPrev={categoryProjects.length > 1 ? showPrevProject : undefined}
+          onNext={categoryProjects.length > 1 ? showNextProject : undefined}
+          positionLabel={
+            activeProjectIndex >= 0 && categoryProjects.length > 1
+              ? `${String(activeProjectIndex + 1).padStart(2, "0")} / ${String(categoryProjects.length).padStart(2, "0")}`
+              : undefined
+          }
+        />
       )}
       {starfallActive && (
         <div key={starfallRun} className="starfall-overlay" aria-hidden="true">

@@ -13,7 +13,6 @@ const initialPlacements = resolveGridPlacements(
   gridLayout.columns,
   gridLayout.minRows,
 );
-const MIN_ROWS = gridLayout.minRows;
 const CELL_HEIGHT = 146;
 type EditableTab = "all" | "blender" | "photography" | "scratch" | "links" | "profile";
 type SavedTabLayouts = Partial<Record<Exclude<EditableTab, "all">, { columns: number; minRows: number; placements: GridPlacement[] }>>;
@@ -79,7 +78,7 @@ function initialSettingsForTab(tab: EditableTab) {
 
 function labelFor(id: string, itemId = id) {
   if (itemId === "brand") return "ロゴ";
-  if (itemId === "countdown") return "Countdown to 2027";
+  if (itemId === "countdown") return `Countdown to ${new Date().getFullYear() + 1}`;
   const item = itemsRegistry[itemId];
   if (item?.type === "project") return item.title;
   if (item?.type === "socialLink") return item.name;
@@ -99,6 +98,7 @@ export default function LayoutEditorPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   const selected = placements.find((placement) => placement.id === selectedId) ?? null;
   const minOccupiedRows = Math.max(1, ...placements.map((placement) => placement.row + (placement.rowSpan ?? 1)));
@@ -265,6 +265,35 @@ export default function LayoutEditorPage() {
     column: index % columns,
     row: Math.floor(index / columns),
   }));
+
+  const exportSnippet = (() => {
+    const formatPlacement = (p: GridPlacement) => {
+      const parts = [
+        p.itemId ? `itemId: "${p.itemId}"` : null,
+        `id: "${p.id}"`,
+        `column: ${p.column}`,
+        `row: ${p.row}`,
+        p.columnSpan && p.columnSpan > 1 ? `columnSpan: ${p.columnSpan}` : null,
+        p.rowSpan && p.rowSpan > 1 ? `rowSpan: ${p.rowSpan}` : null,
+      ].filter(Boolean);
+      return `    { ${parts.join(", ")} },`;
+    };
+    const lines = placements.map(formatPlacement).join("\n");
+    if (activeTab === "all") {
+      return `columns: ${columns},\nminRows: ${rows},\nplacements: [\n${lines}\n],`;
+    }
+    return `${activeTab}: {\n  columns: ${columns},\n  minRows: ${rows},\n  placements: [\n${lines}\n  ],\n},`;
+  })();
+
+  async function copyExportSnippet() {
+    try {
+      await navigator.clipboard.writeText(exportSnippet);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      setCopiedCode(false);
+    }
+  }
 
   return (
     <main className="layout-editor">
@@ -433,7 +462,11 @@ export default function LayoutEditorPage() {
               <div><p className="layout-editor__eyebrow">SAVE LAYOUT</p><h2>配置を保存</h2></div>
               <button type="button" className="layout-editor__copy-button" onClick={saveLayout} disabled={activeTab === "all"}>{saved ? "保存しました" : "このタブに保存"}</button>
             </div>
-            <p className="layout-editor__export-help">{activeTab === "all" ? "メイン画面の配置はこのエディタから保存できません。各タブの配置は、保存するとこのブラウザーのポートフォリオに反映されます。" : "保存すると、このタブの配置がポートフォリオに反映されます。"}</p>
+            <p className="layout-editor__export-help">{activeTab === "all" ? "メイン画面の配置は下のコードを app/data.tsx の gridLayout に貼り付けて反映できます。" : "保存するとこのブラウザーのポートフォリオに反映されます。永続化する場合は下のコードを app/data.tsx の gridLayout.tabs に貼り付けてください。"}</p>
+            <textarea readOnly value={exportSnippet} aria-label="data.tsx 用の配置コード" />
+            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
+              <button type="button" className="layout-editor__copy-button" onClick={copyExportSnippet}>{copiedCode ? "コピーしました" : "コードをコピー"}</button>
+            </div>
           </section>
         </aside>
       </section>
