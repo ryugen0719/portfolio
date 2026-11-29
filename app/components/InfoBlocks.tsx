@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { GridItem, ProjectItem, SocialLinkItem } from "../types";
 import { favoriteApps, pcSpecs, skills } from "../data";
 import { imageBlurPlaceholders } from "../image-placeholders";
@@ -163,12 +163,16 @@ function ProjectCell({
 
 export function ProjectLightbox({
   item,
+  originRect,
+  isClosing = false,
   onClose,
   onPrev,
   onNext,
   positionLabel,
 }: {
   item: ProjectItem;
+  originRect?: { left: number; top: number; width: number; height: number } | null;
+  isClosing?: boolean;
   onClose: () => void;
   onPrev?: () => void;
   onNext?: () => void;
@@ -176,14 +180,52 @@ export function ProjectLightbox({
 }) {
   const panelRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const currentImageRef = useRef(item.image);
+  const galleryImages = (() => {
+    const list = [item.image, ...(item.images ?? [])].filter(Boolean);
+    return Array.from(new Set(list));
+  })();
+  const [activeSlide, setActiveSlide] = useState<{ itemId: string; index: number }>({ itemId: item.id, index: 0 });
+  const currentSlideIndex = activeSlide.itemId === item.id ? Math.min(activeSlide.index, galleryImages.length - 1) : 0;
+  const currentImage = galleryImages[currentSlideIndex] ?? item.image;
+  const [imageOnly, setImageOnly] = useState(false);
+  const [navDirection, setNavDirection] = useState<"initial" | "next" | "prev">("initial");
+
+  const handlePrev = useCallback(() => {
+    if (!onPrev) return;
+    setNavDirection("prev");
+    onPrev();
+  }, [onPrev]);
+
+  const handleNext = useCallback(() => {
+    if (!onNext) return;
+    setNavDirection("next");
+    onNext();
+  }, [onNext]);
+
+  const currentImageRef = useRef(currentImage);
   const [imageState, setImageState] = useState<{ src: string; status: "loaded" | "error" } | null>(null);
-  const imageLoaded = imageState?.src === item.image && imageState.status === "loaded";
-  const imageFailed = imageState?.src === item.image && imageState.status === "error";
+  const imageLoaded = imageState?.src === currentImage && imageState.status === "loaded";
+  const imageFailed = imageState?.src === currentImage && imageState.status === "error";
+  const blurDataURL = imageBlurPlaceholders[currentImage];
+
+  const originStyle = (() => {
+    if (!originRect || typeof window === "undefined") return undefined;
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const dx = originRect.left + originRect.width / 2 - vw / 2;
+    const dy = originRect.top + originRect.height / 2 - vh / 2;
+    const targetWidth = Math.min(1120, vw * 0.9);
+    const scale = Math.max(0.32, Math.min(0.72, originRect.width / Math.max(1, targetWidth)));
+    return {
+      "--lb-dx": `${dx.toFixed(1)}px`,
+      "--lb-dy": `${dy.toFixed(1)}px`,
+      "--lb-scale": `${scale.toFixed(3)}`,
+    } as CSSProperties;
+  })();
 
   useEffect(() => {
-    currentImageRef.current = item.image;
-  }, [item.image]);
+    currentImageRef.current = currentImage;
+  }, [currentImage]);
 
   useEffect(() => {
     closeButtonRef.current?.focus();
@@ -193,12 +235,33 @@ export function ProjectLightbox({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "ArrowLeft" && onPrev) {
         event.preventDefault();
-        onPrev();
+        handlePrev();
         return;
       }
       if (event.key === "ArrowRight" && onNext) {
         event.preventDefault();
-        onNext();
+        handleNext();
+        return;
+      }
+      if (galleryImages.length > 1 && event.key === "ArrowUp") {
+        event.preventDefault();
+        setActiveSlide({
+          itemId: item.id,
+          index: (currentSlideIndex - 1 + galleryImages.length) % galleryImages.length,
+        });
+        return;
+      }
+      if (galleryImages.length > 1 && event.key === "ArrowDown") {
+        event.preventDefault();
+        setActiveSlide({
+          itemId: item.id,
+          index: (currentSlideIndex + 1) % galleryImages.length,
+        });
+        return;
+      }
+      if (event.key.toLowerCase() === "h" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        setImageOnly((prev) => !prev);
         return;
       }
       if (event.key !== "Tab") return;
@@ -220,114 +283,223 @@ export function ProjectLightbox({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onPrev, onNext]);
+  }, [currentSlideIndex, galleryImages.length, handleNext, handlePrev, item.id, onPrev, onNext]);
+
+  const externalLabel = item.category === "Scratch"
+    ? "Scratchで開く"
+    : item.category === "Web"
+      ? "Webサイトを開く"
+      : "外部リンクを開く";
+
+  const frameDirectionClass = isClosing
+    ? " is-closing"
+    : navDirection === "next"
+      ? " is-slide-next"
+      : navDirection === "prev"
+        ? " is-slide-prev"
+        : "";
 
   return (
-    <div className="project-lightbox" onClick={onClose}>
-      <section
-        ref={panelRef}
-        className="project-lightbox__panel"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="project-lightbox-title"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <button
-          ref={closeButtonRef}
-          type="button"
-          className="project-lightbox__close"
-          aria-label="作品の詳細を閉じる"
-          onClick={onClose}
-        >
-          <span aria-hidden="true">×</span>
-        </button>
-        <div className="project-lightbox__media">
-          {onPrev && (
-            <button
-              type="button"
-              className="project-lightbox__nav project-lightbox__nav--prev"
-              aria-label="前の作品"
-              onClick={onPrev}
-            >
-              <span aria-hidden="true">‹</span>
-            </button>
-          )}
-          {onNext && (
-            <button
-              type="button"
-              className="project-lightbox__nav project-lightbox__nav--next"
-              aria-label="次の作品"
-              onClick={onNext}
-            >
-              <span aria-hidden="true">›</span>
-            </button>
-          )}
-          {!imageLoaded && (
-            <div className="project-lightbox__loader" role="status" aria-live="polite">
-              {imageFailed ? (
-                <span className="project-lightbox__loader-error">画像を読み込めませんでした</span>
-              ) : (
-                <>
-                  <span className="project-lightbox__loader-orbit" aria-hidden="true" />
-                  <span className="project-lightbox__loader-label">読み込み中</span>
-                </>
-              )}
-            </div>
-          )}
-          <Image
-            key={item.image}
-            src={item.image}
-            alt={item.title}
-            fill
-            quality={90}
-            sizes="(max-width: 760px) 94vw, 1100px"
-            className={`project-lightbox__image${imageLoaded ? " is-loaded" : ""}`}
-            style={{ objectFit: "contain", cursor: "zoom-out" }}
-            onClick={onClose}
-            onLoad={() => {
-              if (currentImageRef.current === item.image) setImageState({ src: item.image, status: "loaded" });
-            }}
-            onError={() => {
-              if (currentImageRef.current === item.image) setImageState({ src: item.image, status: "error" });
-            }}
-          />
-        </div>
-        <div className="project-lightbox__content">
-          <div className="project-lightbox__heading">
-            <span className="cell-eyebrow">
-              {item.category} / SELECTED WORK{positionLabel ? ` · ${positionLabel}` : ""}
-            </span>
-            <h2 id="project-lightbox-title">{item.title}</h2>
-            <p>{item.description}</p>
-            {item.photoSettings && <p className="cell-project__photo-settings">{item.photoSettings}</p>}
-            {item.scratchStats && (
-              <p className="cell-project__scratch-stats cell-project__scratch-stats--detail">
-                <span>{item.scratchStats.views.toLocaleString("en-US")} VIEWS</span>
-                <span aria-hidden="true">·</span>
-                <span>♥ {item.scratchStats.loves.toLocaleString("en-US")} LOVES</span>
-                <span aria-hidden="true">·</span>
-                <span>★ {item.scratchStats.favorites.toLocaleString("en-US")} FAVS</span>
-                {item.scratchStats.remixes > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>↻ {item.scratchStats.remixes.toLocaleString("en-US")} REMIXES</span>
-                  </>
-                )}
-              </p>
+    <div
+      ref={panelRef as React.RefObject<HTMLDivElement | null>}
+      className={`project-lightbox${isClosing ? " is-closing" : ""}${imageOnly ? " is-image-only" : ""}`}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="project-lightbox-title"
+      onClick={onClose}
+    >
+      {/* Floating top bar */}
+      {!imageOnly && (
+        <header className="project-lightbox__topbar" onClick={(event) => event.stopPropagation()}>
+          <div className="project-lightbox__meta">
+            <span className="project-lightbox__category">{item.category}</span>
+            {positionLabel && <span className="project-lightbox__counter">{positionLabel}</span>}
+            {galleryImages.length > 1 && (
+              <span className="project-lightbox__counter">
+                IMAGE {currentSlideIndex + 1} / {galleryImages.length}
+              </span>
             )}
           </div>
-          <div className="cell-project__tags">
-            {item.tags.map((tag) => (
-              <span key={tag.label} className={`cell-tag${tag.color ? ` cell-tag--${tag.color}` : ""}`}>{tag.label}</span>
-            ))}
+          <div className="project-lightbox__top-actions">
+            <button
+              ref={closeButtonRef}
+              type="button"
+              className="project-lightbox__close"
+              aria-label="作品の詳細を閉じる"
+              onClick={onClose}
+            >
+              <span className="project-lightbox__close-text">閉じる</span>
+              <kbd className="project-lightbox__kbd">ESC</kbd>
+              <span className="project-lightbox__close-icon" aria-hidden="true">×</span>
+            </button>
           </div>
-          {item.link !== "#" && (
-            <a className="project-lightbox__external" href={item.link} target="_blank" rel="noopener noreferrer">
-              Open project <span aria-hidden="true">↗</span>
-            </a>
+        </header>
+      )}
+
+      {/* Side navigation arrows floating outside the artwork */}
+      {!imageOnly && onPrev && (
+        <button
+          type="button"
+          className="project-lightbox__nav project-lightbox__nav--prev"
+          aria-label="前の作品へ"
+          title="前の作品 (←)"
+          onClick={(event) => {
+            event.stopPropagation();
+            handlePrev();
+          }}
+        >
+          <span aria-hidden="true">‹</span>
+        </button>
+      )}
+      {!imageOnly && onNext && (
+        <button
+          type="button"
+          className="project-lightbox__nav project-lightbox__nav--next"
+          aria-label="次の作品へ"
+          title="次の作品 (→)"
+          onClick={(event) => {
+            event.stopPropagation();
+            handleNext();
+          }}
+        >
+          <span aria-hidden="true">›</span>
+        </button>
+      )}
+
+      {/* Center showcase: large true-aspect artwork with title & description overlaid inside the bottom of the image */}
+      <div className="project-lightbox__scroller">
+        <div className="project-lightbox__stage">
+          <figure
+            key={item.id}
+            className={`project-lightbox__frame${frameDirectionClass}`}
+            style={navDirection === "initial" || isClosing ? originStyle : undefined}
+            onClick={(event) => event.stopPropagation()}
+          >
+            {/* Prominent expand / restore icon button anchored to the artwork top-right */}
+            <button
+              type="button"
+              className={`project-lightbox__expand-btn${imageOnly ? " is-active" : ""}`}
+              aria-label={imageOnly ? "詳細表示に戻す" : "画像のみを拡大表示"}
+              aria-pressed={imageOnly}
+              title={imageOnly ? "詳細表示に戻す (H)" : "画像のみ拡大 (H)"}
+              onClick={(event) => {
+                event.stopPropagation();
+                setImageOnly((prev) => !prev);
+              }}
+            >
+              {imageOnly ? (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polyline points="4 14 10 14 10 20" />
+                  <polyline points="20 10 14 10 14 4" />
+                  <line x1="14" y1="10" x2="21" y2="3" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polyline points="15 3 21 3 21 9" />
+                  <polyline points="9 21 3 21 3 15" />
+                  <line x1="21" y1="3" x2="14" y2="10" />
+                  <line x1="3" y1="21" x2="10" y2="14" />
+                </svg>
+              )}
+            </button>
+            {imageFailed ? (
+              <div className="project-lightbox__error" role="status" aria-live="polite">
+                画像を読み込めませんでした
+              </div>
+            ) : (
+              <Image
+                key={currentImage}
+                src={currentImage}
+                alt={item.title}
+                width={1920}
+                height={1440}
+                quality={90}
+                sizes="(max-width: 760px) 94vw, 92vw"
+                placeholder={blurDataURL ? "blur" : "empty"}
+                blurDataURL={blurDataURL}
+                className={`project-lightbox__artwork${imageLoaded || blurDataURL ? " is-loaded" : ""}`}
+                onClick={onClose}
+                onLoad={() => {
+                  if (currentImageRef.current === currentImage) setImageState({ src: currentImage, status: "loaded" });
+                }}
+                onError={() => {
+                  if (currentImageRef.current === currentImage) setImageState({ src: currentImage, status: "error" });
+                }}
+              />
+            )}
+
+            {/* Title & description overlaid inside the bottom of the artwork */}
+            {!imageOnly && (
+              <figcaption
+                className={`project-lightbox__overlay${isClosing ? " is-closing" : ""}`}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className="project-lightbox__overlay-main">
+                  <div className="project-lightbox__heading">
+                    <h2 id="project-lightbox-title">{item.title}</h2>
+                    <p>{item.description}</p>
+                    {item.photoSettings && <p className="cell-project__photo-settings">{item.photoSettings}</p>}
+                    {item.scratchStats && (
+                      <p className="cell-project__scratch-stats cell-project__scratch-stats--detail">
+                        <span>{item.scratchStats.views.toLocaleString("en-US")} VIEWS</span>
+                        <span aria-hidden="true">·</span>
+                        <span>♥ {item.scratchStats.loves.toLocaleString("en-US")} LOVES</span>
+                        <span aria-hidden="true">·</span>
+                        <span>★ {item.scratchStats.favorites.toLocaleString("en-US")} FAVS</span>
+                        {item.scratchStats.remixes > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>↻ {item.scratchStats.remixes.toLocaleString("en-US")} REMIXES</span>
+                          </>
+                        )}
+                      </p>
+                    )}
+                  </div>
+                  <div className="project-lightbox__aside">
+                    <div className="cell-project__tags">
+                      {item.tags.map((tag) => (
+                        <span key={tag.label} className={`cell-tag${tag.color ? ` cell-tag--${tag.color}` : ""}`}>{tag.label}</span>
+                      ))}
+                    </div>
+                    {item.link !== "#" && (
+                      <a className="project-lightbox__external" href={item.link} target="_blank" rel="noopener noreferrer">
+                        {externalLabel} <span aria-hidden="true">↗</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              </figcaption>
+            )}
+          </figure>
+
+          {/* Multi-image thumbnail strip (when a work has multiple images) */}
+          {!imageOnly && galleryImages.length > 1 && (
+            <div className="project-lightbox__thumbs" onClick={(event) => event.stopPropagation()} aria-label="作品内の画像切替">
+              {galleryImages.map((imgSrc, idx) => (
+                <button
+                  key={imgSrc}
+                  type="button"
+                  className={`project-lightbox__thumb${idx === currentSlideIndex ? " is-active" : ""}`}
+                  aria-label={`${idx + 1}枚目の画像を表示`}
+                  aria-pressed={idx === currentSlideIndex}
+                  onClick={() => setActiveSlide({ itemId: item.id, index: idx })}
+                >
+                  <Image src={imgSrc} alt="" fill sizes="72px" style={{ objectFit: "cover" }} />
+                </button>
+              ))}
+            </div>
+          )}
+
+          {!imageOnly && (
+            <div className="project-lightbox__hint" aria-hidden="true">
+              {onPrev && onNext && <span>← → 作品切替</span>}
+              {galleryImages.length > 1 && <span>↑ ↓ 画像切替</span>}
+              <span>H 画像のみ切替 · 画像クリック / ESC で戻る</span>
+            </div>
           )}
         </div>
-      </section>
+      </div>
     </div>
   );
 }

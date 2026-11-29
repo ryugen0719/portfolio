@@ -13,6 +13,7 @@ import {
   type UserTabLayouts,
 } from "./tab-layout";
 import { CellContent, ProjectLightbox } from "./components/InfoBlocks";
+import TargetCursor from "./components/TargetCursor";
 import {
   beginCanvasPointer,
   endCanvasPointer,
@@ -31,9 +32,7 @@ type VisibleCell = {
   y: number;
   w: number;
   h: number;
-  blur: number;
-  brightness: number;
-  opacity: number;
+  scale?: number;
   delayMs: number;
 };
 
@@ -191,152 +190,30 @@ function mod(n: number, m: number): number {
   return ((n % m) + m) % m;
 }
 
-function GalleryCursor() {
-  const coreRef = useRef<HTMLDivElement>(null);
-  const pointerRef = useRef<HTMLDivElement>(null);
-  const spotlightRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const core = coreRef.current;
-    const pointer = pointerRef.current;
-    const spotlight = spotlightRef.current;
-    const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
-    if (!core || !pointer || !spotlight || !finePointer.matches) return;
-
-    document.body.classList.add("gallery-cursor-enabled");
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let targetX = 0;
-    let targetY = 0;
-    let currentX = 0;
-    let currentY = 0;
-    let lightX = 0;
-    let lightY = 0;
-    let hasPosition = false;
-    let animationFrame: number | null = null;
-
-    const applyRingPosition = () => {
-      pointer.style.setProperty("--cursor-x", `${currentX}px`);
-      pointer.style.setProperty("--cursor-y", `${currentY}px`);
-      spotlight.style.setProperty("--light-x", `${lightX}px`);
-      spotlight.style.setProperty("--light-y", `${lightY}px`);
-    };
-
-    const followPointer = () => {
-      const pointerEasing = reducedMotion ? 1 : 0.18;
-      const lightEasing = reducedMotion ? 1 : 0.065;
-      currentX += (targetX - currentX) * pointerEasing;
-      currentY += (targetY - currentY) * pointerEasing;
-      lightX += (targetX - lightX) * lightEasing;
-      lightY += (targetY - lightY) * lightEasing;
-      applyRingPosition();
-
-      if (
-        Math.abs(targetX - currentX) > 0.15 || Math.abs(targetY - currentY) > 0.15 ||
-        Math.abs(targetX - lightX) > 0.15 || Math.abs(targetY - lightY) > 0.15
-      ) {
-        animationFrame = requestAnimationFrame(followPointer);
-      } else {
-        currentX = targetX;
-        currentY = targetY;
-        lightX = targetX;
-        lightY = targetY;
-        applyRingPosition();
-        animationFrame = null;
-      }
-    };
-
-    const updatePointer = (event: PointerEvent) => {
-      targetX = event.clientX;
-      targetY = event.clientY;
-      // Zero-lag core tracks the exact pointer position for crisp clicking.
-      core.style.setProperty("--cursor-x", `${targetX}px`);
-      core.style.setProperty("--cursor-y", `${targetY}px`);
-      document.documentElement.style.setProperty("--darkroom-x", `${targetX}px`);
-      document.documentElement.style.setProperty("--darkroom-y", `${targetY}px`);
-
-      if (!hasPosition || reducedMotion) {
-        currentX = targetX;
-        currentY = targetY;
-        lightX = targetX;
-        lightY = targetY;
-        hasPosition = true;
-        applyRingPosition();
-      } else if (animationFrame === null) {
-        animationFrame = requestAnimationFrame(followPointer);
-      }
-
-      core.classList.add("is-visible");
-      pointer.classList.add("is-visible");
-      spotlight.classList.add("is-visible");
-
-      const target = event.target instanceof Element ? event.target : null;
-      const isText = Boolean(target?.closest("input, textarea, [contenteditable='true']"));
-      const isPressed = event.buttons === 1;
-      const isDraggingCanvas = Boolean(target?.closest(".infinite-canvas") && isPressed);
-      const isProject = Boolean(target?.closest(".cell-project")) && !isDraggingCanvas;
-      const isInteractive = Boolean(
-        target?.closest("a, button, [role='button'], .cell-project, input, select, textarea, [contenteditable='true']"),
-      ) && !isDraggingCanvas;
-
-      for (const el of [core, pointer, spotlight]) {
-        el.classList.toggle("is-project", isProject);
-        el.classList.toggle("is-interactive", isInteractive);
-        el.classList.toggle("is-pressed", isPressed);
-        el.classList.toggle("is-dragging", isDraggingCanvas);
-        el.classList.toggle("is-text", isText);
-      }
-    };
-
-    const hidePointer = () => {
-      core.classList.remove("is-visible", "is-pressed", "is-dragging");
-      pointer.classList.remove("is-visible", "is-pressed", "is-dragging");
-      spotlight.classList.remove("is-visible", "is-pressed", "is-dragging");
-    };
-    const showPointer = (event: PointerEvent) => updatePointer(event);
-
-    window.addEventListener("pointermove", updatePointer, { passive: true });
-    window.addEventListener("pointerdown", updatePointer, { passive: true });
-    window.addEventListener("pointerup", updatePointer, { passive: true });
-    window.addEventListener("pointerleave", hidePointer);
-    window.addEventListener("pointerenter", showPointer);
-
-    return () => {
-      if (animationFrame !== null) cancelAnimationFrame(animationFrame);
-      document.body.classList.remove("gallery-cursor-enabled");
-      window.removeEventListener("pointermove", updatePointer);
-      window.removeEventListener("pointerdown", updatePointer);
-      window.removeEventListener("pointerup", updatePointer);
-      window.removeEventListener("pointerleave", hidePointer);
-      window.removeEventListener("pointerenter", showPointer);
-    };
-  }, []);
-
-  return (
-    <>
-      <div ref={spotlightRef} className="gallery-spotlight" aria-hidden="true">
-        <span className="gallery-spotlight__aura" />
-      </div>
-      <div ref={pointerRef} className="gallery-cursor" aria-hidden="true">
-        <span className="gallery-cursor__ring" />
-        <span className="gallery-cursor__arc" />
-        <span className="gallery-cursor__label">VIEW</span>
-      </div>
-      <div ref={coreRef} className="gallery-cursor-core" aria-hidden="true">
-        <span className="gallery-cursor-core__cross" />
-        <span className="gallery-cursor-core__dot" />
-      </div>
-    </>
-  );
-}
+const TARGET_CURSOR_SELECTOR = [
+  ".cell-project",
+  ".cell-social-link",
+  ".cell-switch",
+  ".audio-visualizer",
+  ".canvas-filter__button",
+  ".canvas-control-btn",
+  ".ambient-audio",
+  ".project-lightbox__nav",
+  ".project-lightbox__close",
+  ".project-lightbox__expand-btn",
+  ".project-lightbox__thumb",
+  ".project-lightbox__external",
+].join(", ");
 
 /* ════════════════════════════════════════════
    Main Component
    ════════════════════════════════════════════ */
 export default function PortfolioPage() {
   /* ── State ── */
-  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
+  const mounted = useSyncExternalStore(() => () => { }, () => true, () => false);
   const [isLoaded, setIsLoaded] = useState(false);
-  const [cameraState, setCameraState] = useState({ x: 0, y: 0, zoom: 1, tiltX: 0, tiltY: 0 });
+  const [gridWindow, setGridWindow] = useState({ startCol: -2, endCol: 8, startRow: -2, endRow: 6 });
+  const [zoomPercent, setZoomPercent] = useState(100);
   const [isDragging, setIsDragging] = useState(false);
   const [hintVisible, setHintVisible] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(false);
@@ -351,6 +228,9 @@ export default function PortfolioPage() {
   const [categoryTransitionRun, setCategoryTransitionRun] = useState(0);
   const [vpSize, setVpSize] = useState({ w: 1920, h: 1080 });
   const [activeProject, setActiveProject] = useState<ProjectItem | null>(null);
+  const [activeProjectOrigin, setActiveProjectOrigin] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const [lightboxClosing, setLightboxClosing] = useState(false);
+  const lightboxCloseTimerRef = useRef<number | null>(null);
   const [spotlightModeOn, setSpotlightModeOn] = useState(false);
   const switchSoundRef = useRef<HTMLAudioElement>(null);
   const [starfallActive, setStarfallActive] = useState(false);
@@ -438,6 +318,12 @@ export default function PortfolioPage() {
 
   /* ── Refs ── */
   const canvasRef = useRef<HTMLDivElement>(null);
+  const worldLayerRef = useRef<HTMLDivElement>(null);
+  const gridTexRef = useRef<HTMLDivElement>(null);
+  const particlesLayerRef = useRef<HTMLDivElement>(null);
+  const gridWindowRef = useRef({ startCol: -2, endCol: 8, startRow: -2, endRow: 6 });
+  const zoomPercentRef = useRef(100);
+  const vpSizeRef = useRef({ w: 1920, h: 1080 });
   const cameraRef = useRef({ x: 0, y: 0 });
   const categoryTransitionTimerRef = useRef<number | null>(null);
   const velRef = useRef({ x: 0, y: 0 });
@@ -473,22 +359,63 @@ export default function PortfolioPage() {
   const hasScrolledRef = useRef(false);
   const brandTapRef = useRef({ count: 0, lastAt: 0 });
 
+  // Zero-rerender GPU transform update: moves the entire world layer in one composite op
+  // and only triggers React state when the visible grid window or zoom % actually changes.
   const syncCameraState = useCallback(() => {
-    const clampedTiltY = Math.max(-3.6, Math.min(3.6, velRef.current.x * 0.14));
-    const clampedTiltX = Math.max(-3.6, Math.min(3.6, -velRef.current.y * 0.14));
-    setCameraState({
-      x: cameraRef.current.x,
-      y: cameraRef.current.y,
-      zoom: zoomRef.current,
-      tiltX: Math.abs(clampedTiltX) < 0.08 ? 0 : clampedTiltX,
-      tiltY: Math.abs(clampedTiltY) < 0.08 ? 0 : clampedTiltY,
-    });
+    const cam = cameraRef.current;
+    const z = zoomRef.current;
+
+    if (worldLayerRef.current) {
+      worldLayerRef.current.style.transform = `translate3d(${(-cam.x * z).toFixed(2)}px, ${(-cam.y * z).toFixed(2)}px, 0) scale(${z})`;
+    }
+
+    const farX = `${(-cam.x * z * 0.08).toFixed(1)}px`;
+    const farY = `${(-cam.y * z * 0.08).toFixed(1)}px`;
+    if (gridTexRef.current) {
+      gridTexRef.current.style.setProperty("--particle-far-x", farX);
+      gridTexRef.current.style.setProperty("--particle-far-y", farY);
+    }
+    if (particlesLayerRef.current) {
+      particlesLayerRef.current.style.setProperty("--particle-far-x", farX);
+      particlesLayerRef.current.style.setProperty("--particle-far-y", farY);
+      particlesLayerRef.current.style.setProperty("--particle-mid-x", `${(-cam.x * z * 0.35).toFixed(1)}px`);
+      particlesLayerRef.current.style.setProperty("--particle-mid-y", `${(-cam.y * z * 0.35).toFixed(1)}px`);
+      particlesLayerRef.current.style.setProperty("--particle-near-x", `${(-cam.x * z * 0.85).toFixed(1)}px`);
+      particlesLayerRef.current.style.setProperty("--particle-near-y", `${(-cam.y * z * 0.85).toFixed(1)}px`);
+    }
+
+    const nextZoomPercent = Math.round(z * 100);
+    if (nextZoomPercent !== zoomPercentRef.current) {
+      zoomPercentRef.current = nextZoomPercent;
+      setZoomPercent(nextZoomPercent);
+    }
+
+    const vp = vpSizeRef.current;
+    const worldW = vp.w / z;
+    const worldH = vp.h / z;
+    const buffer = 1;
+    const startCol = Math.floor(cam.x / STEP_X) - buffer;
+    const endCol = Math.ceil((cam.x + worldW) / STEP_X) + buffer;
+    const startRow = Math.floor(cam.y / STEP_Y) - buffer;
+    const endRow = Math.ceil((cam.y + worldH) / STEP_Y) + buffer;
+    const prev = gridWindowRef.current;
+    if (
+      startCol !== prev.startCol ||
+      endCol !== prev.endCol ||
+      startRow !== prev.startRow ||
+      endRow !== prev.endRow
+    ) {
+      const next = { startCol, endCol, startRow, endRow };
+      gridWindowRef.current = next;
+      setGridWindow(next);
+    }
   }, []);
 
   useEffect(() => {
+    vpSizeRef.current = vpSize;
     cameraRef.current = getBrandCameraTarget(vpSize.w / zoomRef.current, vpSize.h / zoomRef.current);
     syncCameraState();
-  }, [displayCategory, syncCameraState, vpSize.w, vpSize.h]);
+  }, [displayCategory, syncCameraState, vpSize]);
 
   /* ── Mount ── */
   useEffect(() => {
@@ -539,8 +466,37 @@ export default function PortfolioPage() {
       if (suppressClickTimerRef.current !== null) {
         window.clearTimeout(suppressClickTimerRef.current);
       }
+      if (lightboxCloseTimerRef.current !== null) {
+        window.clearTimeout(lightboxCloseTimerRef.current);
+      }
     };
   }, [syncCameraState]);
+
+  const closeProject = useCallback(() => {
+    if (!activeProject || lightboxClosing) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setActiveProject(null);
+      setActiveProjectOrigin(null);
+      setLightboxClosing(false);
+      return;
+    }
+    setLightboxClosing(true);
+    if (lightboxCloseTimerRef.current !== null) window.clearTimeout(lightboxCloseTimerRef.current);
+    lightboxCloseTimerRef.current = window.setTimeout(() => {
+      setActiveProject(null);
+      setActiveProjectOrigin(null);
+      setLightboxClosing(false);
+      lightboxCloseTimerRef.current = null;
+    }, 260);
+  }, [activeProject, lightboxClosing]);
+
+  useEffect(() => {
+    const isOpen = Boolean(activeProject) && !lightboxClosing;
+    document.body.classList.toggle("lightbox-open", isOpen);
+    return () => {
+      document.body.classList.remove("lightbox-open");
+    };
+  }, [activeProject, lightboxClosing]);
 
   useEffect(() => {
     if (!activeProject) {
@@ -550,11 +506,11 @@ export default function PortfolioPage() {
     }
 
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setActiveProject(null);
+      if (event.key === "Escape") closeProject();
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [activeProject]);
+  }, [activeProject, closeProject]);
 
   useEffect(() => {
     let typedKeys = "";
@@ -616,7 +572,19 @@ export default function PortfolioPage() {
 
   const selectProject = useCallback((project: ProjectItem, trigger: HTMLButtonElement) => {
     playUiSound();
+    if (lightboxCloseTimerRef.current !== null) {
+      window.clearTimeout(lightboxCloseTimerRef.current);
+      lightboxCloseTimerRef.current = null;
+    }
+    const rect = trigger.getBoundingClientRect();
     focusReturnRef.current = trigger;
+    setLightboxClosing(false);
+    setActiveProjectOrigin({
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
+    });
     setActiveProject(project);
   }, [playUiSound]);
 
@@ -749,7 +717,16 @@ export default function PortfolioPage() {
     }
 
     // Simultaneous cross-fade with radial stagger from viewport center (no blank black gap).
-    setOutgoingCells(visibleCellsRef.current.map((cell) => ({ ...cell })));
+    const camNow = cameraRef.current;
+    const zoomNow = zoomRef.current;
+    setOutgoingCells(
+      visibleCellsRef.current.map((cell) => ({
+        ...cell,
+        x: (cell.x - camNow.x) * zoomNow,
+        y: (cell.y - camNow.y) * zoomNow,
+        scale: zoomNow,
+      })),
+    );
     zoomRef.current = 1;
     setDisplayCategory(category);
     setCategoryTransitionPhase("transitioning");
@@ -763,15 +740,16 @@ export default function PortfolioPage() {
 
   /* ── Momentum animation ── */
   const startMomentum = useCallback((friction: number) => {
-    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    momentumFrictionRef.current = friction;
+    if (rafRef.current !== null) return;
 
     const animate = () => {
       velRef.current.x *= momentumFrictionRef.current;
       velRef.current.y *= momentumFrictionRef.current;
 
       if (
-        Math.abs(velRef.current.x) < 0.3 &&
-        Math.abs(velRef.current.y) < 0.3
+        Math.abs(velRef.current.x) < 0.25 &&
+        Math.abs(velRef.current.y) < 0.25
       ) {
         velRef.current = { x: 0, y: 0 };
         rafRef.current = null;
@@ -785,7 +763,6 @@ export default function PortfolioPage() {
       rafRef.current = requestAnimationFrame(animate);
     };
 
-    momentumFrictionRef.current = friction;
     rafRef.current = requestAnimationFrame(animate);
   }, [syncCameraState]);
 
@@ -1047,92 +1024,101 @@ export default function PortfolioPage() {
     ? categoryProjects.findIndex((project) => project.id === activeProject.id)
     : -1;
 
+  const focusCameraOnProject = useCallback((projectId: string) => {
+    if (isMobile) return;
+    const tileIndex = filteredGrid.items.findIndex(
+      (tile) => tile?.item.type === "project" && tile.item.id === projectId,
+    );
+    if (tileIndex < 0) return;
+    const tile = filteredGrid.items[tileIndex];
+    if (!tile) return;
+
+    const gridCol = tileIndex % filteredGrid.columns;
+    const gridRow = Math.floor(tileIndex / filteredGrid.columns);
+    const tileW = CELL_W * tile.columnSpan + GAP * (tile.columnSpan - 1);
+    const tileH = CELL_H * tile.rowSpan + GAP * (tile.rowSpan - 1);
+    const baseCenterX = gridCol * STEP_X + tileW / 2;
+    const baseCenterY = gridRow * STEP_Y + tileH / 2;
+
+    const periodW = Math.max(1, filteredGrid.columns * STEP_X);
+    const periodH = Math.max(1, filteredGrid.rows * STEP_Y);
+    const z = zoomRef.current;
+    const curCenterX = cameraRef.current.x + (vpSize.w / z) / 2;
+    const curCenterY = cameraRef.current.y + (vpSize.h / z) / 2;
+
+    // Move to the nearest toroidal copy of the target project so camera travel is always short and smooth.
+    const nearestCenterX = baseCenterX + Math.round((curCenterX - baseCenterX) / periodW) * periodW;
+    const nearestCenterY = baseCenterY + Math.round((curCenterY - baseCenterY) / periodH) * periodH;
+    const targetCamX = nearestCenterX - (vpSize.w / z) / 2;
+    const targetCamY = nearestCenterY - (vpSize.h / z) / 2;
+    animateCameraTo(targetCamX, targetCamY, z);
+  }, [animateCameraTo, filteredGrid.columns, filteredGrid.items, filteredGrid.rows, isMobile, vpSize.h, vpSize.w]);
+
   const showPrevProject = useCallback(() => {
     if (categoryProjects.length < 2 || activeProjectIndex < 0) return;
     playUiSound();
     const prevIndex = (activeProjectIndex - 1 + categoryProjects.length) % categoryProjects.length;
-    setActiveProject(categoryProjects[prevIndex]);
-  }, [activeProjectIndex, categoryProjects, playUiSound]);
+    const nextProject = categoryProjects[prevIndex];
+    setActiveProjectOrigin(null);
+    setActiveProject(nextProject);
+    focusCameraOnProject(nextProject.id);
+  }, [activeProjectIndex, categoryProjects, focusCameraOnProject, playUiSound]);
 
   const showNextProject = useCallback(() => {
     if (categoryProjects.length < 2 || activeProjectIndex < 0) return;
     playUiSound();
     const nextIndex = (activeProjectIndex + 1) % categoryProjects.length;
-    setActiveProject(categoryProjects[nextIndex]);
-  }, [activeProjectIndex, categoryProjects, playUiSound]);
+    const nextProject = categoryProjects[nextIndex];
+    setActiveProjectOrigin(null);
+    setActiveProject(nextProject);
+    focusCameraOnProject(nextProject.id);
+  }, [activeProjectIndex, categoryProjects, focusCameraOnProject, playUiSound]);
 
-  /* ── Calculate visible cells ── */
-  const cam = cameraState;
-  const zoom = cameraState.zoom;
-  const zoomPercent = Math.round(zoom * 100);
-  const particleParallaxStyle = {
-    "--particle-far-x": `${(-cam.x * zoom * 0.08).toFixed(2)}px`,
-    "--particle-far-y": `${(-cam.y * zoom * 0.08).toFixed(2)}px`,
-    "--particle-mid-x": `${(-cam.x * zoom * 0.35).toFixed(2)}px`,
-    "--particle-mid-y": `${(-cam.y * zoom * 0.35).toFixed(2)}px`,
-    "--particle-near-x": `${(-cam.x * zoom * 0.85).toFixed(2)}px`,
-    "--particle-near-y": `${(-cam.y * zoom * 0.85).toFixed(2)}px`,
-  } as CSSProperties;
-  const worldViewportWidth = vpSize.w / zoom;
-  const worldViewportHeight = vpSize.h / zoom;
-  const buffer = 1;
+  /* ── Calculate visible cells (only recomputes when crossing cell boundaries) ── */
+  const visibleCells = useMemo(() => {
+    const cells: VisibleCell[] = [];
+    const centerCol = (gridWindow.startCol + gridWindow.endCol) / 2;
+    const centerRow = (gridWindow.startRow + gridWindow.endRow) / 2;
+    const maxDist = Math.max(1, Math.hypot((gridWindow.endCol - gridWindow.startCol) / 2, (gridWindow.endRow - gridWindow.startRow) / 2));
 
-  const startCol = Math.floor(cam.x / STEP_X) - buffer;
-  const endCol = Math.ceil((cam.x + worldViewportWidth) / STEP_X) + buffer;
-  const startRow = Math.floor(cam.y / STEP_Y) - buffer;
-  const endRow = Math.ceil((cam.y + worldViewportHeight) / STEP_Y) + buffer;
+    for (let row = gridWindow.startRow; row <= gridWindow.endRow; row++) {
+      for (let col = gridWindow.startCol; col <= gridWindow.endCol; col++) {
+        const wCol = mod(col, filteredGrid.columns);
+        const wRow = mod(row, filteredGrid.rows);
+        const idx = wRow * filteredGrid.columns + wCol;
+        if (idx >= filteredGrid.items.length) continue;
 
-  const visibleCells: VisibleCell[] = [];
+        const tile = filteredGrid.items[idx];
+        if (!tile) continue;
 
-  for (let row = startRow; row <= endRow; row++) {
-    for (let col = startCol; col <= endCol; col++) {
-      const wCol = mod(col, filteredGrid.columns);
-      const wRow = mod(row, filteredGrid.rows);
-      const idx = wRow * filteredGrid.columns + wCol;
-      if (idx >= filteredGrid.items.length) continue;
+        const { item, columnSpan, rowSpan } = tile;
+        const w = CELL_W * columnSpan + GAP * (columnSpan - 1);
+        const h = CELL_H * rowSpan + GAP * (rowSpan - 1);
+        const distFromCenter = Math.hypot(col + columnSpan / 2 - centerCol, row + rowSpan / 2 - centerRow);
+        const delayMs = Math.round(Math.min(1, distFromCenter / maxDist) * 180) + 95;
 
-      const tile = filteredGrid.items[idx];
-      if (!tile) continue;
-
-      const { item, columnSpan, rowSpan } = tile;
-      const w = CELL_W * columnSpan + GAP * (columnSpan - 1);
-      const h = CELL_H * rowSpan + GAP * (rowSpan - 1);
-
-      const sx = (col * STEP_X - cam.x) * zoom;
-      const sy = (row * STEP_Y - cam.y) * zoom;
-
-      // Soften and darken cells only within the last 105px before a viewport edge.
-      const cx = sx + (w * zoom) / 2;
-      const cy = sy + (h * zoom) / 2;
-      const edgeDistance = Math.min(cx, cy, vpSize.w - cx, vpSize.h - cy);
-      const edgeT = Math.max(0, Math.min(1, (105 - edgeDistance) / 105));
-      const edgeStrength = edgeT * edgeT;
-      const blur = isMobileViewport ? 0 : 4 * edgeStrength;
-      const brightness = 1 - 0.24 * edgeStrength;
-      const opacity = 1 - 0.06 * edgeStrength;
-
-      const distFromCenter = Math.hypot(cx - vpSize.w / 2, cy - vpSize.h / 2);
-      const maxDist = Math.max(1, Math.hypot(vpSize.w / 2, vpSize.h / 2));
-      const delayMs = Math.round(Math.min(1, distFromCenter / maxDist) * 180) + 95;
-
-      visibleCells.push({
-        key: `${displayCategory}_${col}_${row}`,
-        item,
-        x: sx,
-        y: sy,
-        w,
-        h,
-        blur,
-        brightness,
-        opacity,
-        delayMs,
-      });
+        cells.push({
+          key: `${displayCategory}_${col}_${row}`,
+          item,
+          x: col * STEP_X,
+          y: row * STEP_Y,
+          w,
+          h,
+          delayMs,
+        });
+      }
     }
-  }
+    return cells;
+  }, [displayCategory, filteredGrid.columns, filteredGrid.items, filteredGrid.rows, gridWindow]);
 
   useEffect(() => {
     visibleCellsRef.current = visibleCells;
-  });
+  }, [visibleCells]);
+
+  // Re-apply world layer transform whenever the incoming layer remounts (e.g. category switch)
+  useEffect(() => {
+    syncCameraState();
+  }, [categoryTransitionRun, isMobile, mounted, syncCameraState]);
 
   return (
     <>
@@ -1171,7 +1157,20 @@ export default function PortfolioPage() {
         </ul>
       </section>
 
-      <GalleryCursor />
+      <TargetCursor
+        targetSelector={TARGET_CURSOR_SELECTOR}
+        cursorColor="#e9e2d6"
+        cursorColorOnTarget="#c6a66b"
+        blendMode="normal"
+        size={30}
+        cornerSize={11}
+        thickness={1.75}
+        padding={5}
+        spinDuration={4.5}
+        hoverDuration={0.2}
+        parallaxOn
+        hideDefaultCursor
+      />
       {/* Loading Screen */}
       <div className={`loading-screen ${isLoaded ? "is-hidden" : ""}`}>
         <div className="loading-text">RYUGEN</div>
@@ -1184,8 +1183,8 @@ export default function PortfolioPage() {
         <>
           {/* Background layers */}
           <div className="canvas-bg" />
-          <div className="canvas-grid-tex" style={particleParallaxStyle} />
-          <div id="particles-js" className="particles-layer" style={particleParallaxStyle} aria-hidden="true">
+          <div ref={gridTexRef} className="canvas-grid-tex" />
+          <div ref={particlesLayerRef} id="particles-js" className="particles-layer" aria-hidden="true">
             <span className="parallax-particles parallax-particles--far" />
             <span className="parallax-particles parallax-particles--mid" />
             <span className="parallax-particles parallax-particles--near" />
@@ -1388,22 +1387,18 @@ export default function PortfolioPage() {
           {/* Canvas */}
           {!isMobile && <div
             ref={canvasRef}
-            className={`infinite-canvas${isDragging ? " is-dragging" : ""}${activeProject ? " is-receded" : ""}`}
-            style={{
-              "--canvas-tilt-x": `${cameraState.tiltX.toFixed(2)}deg`,
-              "--canvas-tilt-y": `${cameraState.tiltY.toFixed(2)}deg`,
-            } as CSSProperties}
+            className={`infinite-canvas${isDragging ? " is-dragging" : ""}${activeProject && !lightboxClosing ? " is-receded" : ""}`}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
-          onLostPointerCapture={(event) => {
-            // Pointer capture can move from a child to this canvas once dragging
-            // starts. Ignore the bubbled loss from that child; only end the drag
-            // if the canvas itself loses capture.
-            if (event.target !== event.currentTarget) return;
-            onPointerUp(event);
-          }}
+            onLostPointerCapture={(event) => {
+              // Pointer capture can move from a child to this canvas once dragging
+              // starts. Ignore the bubbled loss from that child; only end the drag
+              // if the canvas itself loses capture.
+              if (event.target !== event.currentTarget) return;
+              onPointerUp(event);
+            }}
             onDragStart={(event) => event.preventDefault()}
             onClickCapture={(event) => {
               if (!suppressClickRef.current) return;
@@ -1420,17 +1415,15 @@ export default function PortfolioPage() {
           >
             {categoryTransitionPhase === "transitioning" && outgoingCells && (
               <div key={`outgoing-${categoryTransitionRun}`} className="cell-layer is-exiting" aria-hidden="true">
-                {outgoingCells.map(({ key, item, x, y, w, h, blur, brightness, opacity }) => (
+                {outgoingCells.map(({ key, item, x, y, w, h, scale = 1 }) => (
                   <div
                     key={key}
                     className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "status", "countdown", "iss", "quote", "stat"].includes(item.type) ? " canvas-cell--text" : ""}`}
                     style={{
                       width: w,
                       height: h,
-                      transform: `translate(${x}px, ${y}px) scale(${zoom})`,
+                      transform: `translate3d(${x}px, ${y}px, 0) scale(${scale})`,
                       transformOrigin: "top left",
-                      ...(blur > 0.05 || brightness < 0.995 ? { filter: `blur(${blur.toFixed(2)}px) brightness(${brightness.toFixed(3)})` } : {}),
-                      opacity,
                     }}
                   >
                     <div className="canvas-cell__reveal">
@@ -1440,18 +1433,19 @@ export default function PortfolioPage() {
                 ))}
               </div>
             )}
-            <div key={`incoming-${categoryTransitionRun}`} className={`cell-layer${categoryTransitionPhase === "transitioning" ? " is-entering" : ""}`}>
-              {visibleCells.map(({ key, item, x, y, w, h, blur, brightness, opacity, delayMs }) => (
+            <div
+              ref={worldLayerRef}
+              key={`incoming-${categoryTransitionRun}`}
+              className={`cell-layer cell-layer--live${categoryTransitionPhase === "transitioning" ? " is-entering" : ""}`}
+            >
+              {visibleCells.map(({ key, item, x, y, w, h, delayMs }) => (
                 <div
                   key={key}
                   className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "status", "countdown", "iss", "quote", "stat"].includes(item.type) ? " canvas-cell--text" : ""}`}
                   style={{
                     width: w,
                     height: h,
-                    transform: `translate(${x}px, ${y}px) scale(${zoom})`,
-                    transformOrigin: "top left",
-                    ...(blur > 0.05 || brightness < 0.995 ? { filter: `blur(${blur.toFixed(2)}px) brightness(${brightness.toFixed(3)})` } : {}),
-                    opacity,
+                    transform: `translate3d(${x}px, ${y}px, 0)`,
                     "--cell-delay": `${delayMs}ms`,
                   } as CSSProperties}
                 >
@@ -1519,7 +1513,9 @@ export default function PortfolioPage() {
       {activeProject && (
         <ProjectLightbox
           item={activeProject}
-          onClose={() => setActiveProject(null)}
+          originRect={activeProjectOrigin}
+          isClosing={lightboxClosing}
+          onClose={closeProject}
           onPrev={categoryProjects.length > 1 ? showPrevProject : undefined}
           onNext={categoryProjects.length > 1 ? showNextProject : undefined}
           positionLabel={

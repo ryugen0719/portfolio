@@ -37,6 +37,9 @@ function formatProject(project: ProjectItem): string {
     lines.push(`    scratchStats: { views: ${s.views}, loves: ${s.loves}, favorites: ${s.favorites}, remixes: ${s.remixes} },`);
   }
   lines.push(`    image: ${JSON.stringify(project.image)},`);
+  if (project.images && project.images.length > 0) {
+    lines.push(`    images: ${JSON.stringify(project.images)},`);
+  }
   const tagsStr = project.tags
     .map((tag) => `{ label: ${JSON.stringify(tag.label)}, color: ${JSON.stringify(tag.color)} }`)
     .join(", ");

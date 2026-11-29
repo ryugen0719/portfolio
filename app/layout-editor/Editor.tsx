@@ -135,6 +135,7 @@ type WorkFormState = {
   description: string;
   category: string;
   image: string;
+  images: string[];
   photoSettings: string;
   link: string;
   tagsText: string;
@@ -152,6 +153,7 @@ function createEmptyForm(category = "3D"): WorkFormState {
     description: "",
     category,
     image: "",
+    images: [],
     photoSettings: "",
     link: "",
     tagsText: preset?.defaultTags ?? "Blender",
@@ -169,6 +171,7 @@ function projectToForm(project: ProjectItem): WorkFormState {
     description: project.description,
     category: project.category,
     image: project.image,
+    images: [...(project.images ?? [])],
     photoSettings: project.photoSettings ?? "",
     link: project.link === "#" ? "" : project.link,
     tagsText: project.tags.map((t) => t.label).join(", "),
@@ -205,6 +208,7 @@ export default function LayoutEditorPage() {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const extraFileInputRef = useRef<HTMLInputElement>(null);
 
   // Save / status states
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
@@ -586,6 +590,33 @@ export default function LayoutEditorPage() {
     }
   }
 
+  async function handleExtraFileUpload(file: File) {
+    setUploading(true);
+    setNotice(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("category", workForm.category);
+      const baseSlug = workForm.id.trim() || toSlug(file.name.replace(/\.[^.]+$/, "")) || "work";
+      fd.append("slug", `${baseSlug}-${workForm.images.length + 2}`);
+
+      const response = await fetch("/api/editor/upload", { method: "POST", body: fd });
+      const data = (await response.json()) as { imagePath?: string; error?: string };
+      if (!response.ok || !data.imagePath) {
+        throw new Error(data.error || "追加画像のアップロードに失敗しました。");
+      }
+      setWorkForm((prev) => ({
+        ...prev,
+        images: prev.images.includes(data.imagePath!) ? prev.images : [...prev.images, data.imagePath!],
+      }));
+      showNotice("ok", `サブ画像を追加しました: ${data.imagePath}`);
+    } catch (error) {
+      showNotice("error", error instanceof Error ? error.message : "追加画像のアップロードに失敗しました。");
+    } finally {
+      setUploading(false);
+    }
+  }
+
   function handleSaveWorkForm(event: React.FormEvent) {
     event.preventDefault();
     const id = toSlug(workForm.id);
@@ -612,6 +643,7 @@ export default function LayoutEditorPage() {
     }
 
     const existingProject = editingWorkId ? projectList.find((p) => p.id === editingWorkId) : undefined;
+    const cleanedImages = workForm.images.map((s) => s.trim()).filter((s) => s && s !== image);
     const nextProject: ProjectItem = {
       type: "project",
       id,
@@ -620,6 +652,7 @@ export default function LayoutEditorPage() {
       ...(workForm.photoSettings.trim() ? { photoSettings: workForm.photoSettings.trim() } : {}),
       ...(existingProject?.scratchStats ? { scratchStats: existingProject.scratchStats } : {}),
       image,
+      ...(cleanedImages.length > 0 ? { images: cleanedImages } : {}),
       tags: tags.length > 0 ? tags : [{ label: workForm.category === "Photography" ? "Photo" : workForm.category, color: "" }],
       category: workForm.category,
       link: workForm.link.trim() || "#",
@@ -1293,6 +1326,45 @@ export default function LayoutEditorPage() {
                   required
                 />
               </label>
+
+              <div className="layout-editor__field">
+                <span>追加画像（1作品に複数枚入れられます）</span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                  {workForm.images.map((imgPath, idx) => (
+                    <div key={`${imgPath}-${idx}`} style={{ position: "relative", width: 64, height: 48, border: "1px solid var(--border-subtle)", overflow: "hidden" }}>
+                      <Image src={imgPath} alt="" fill sizes="64px" style={{ objectFit: "cover" }} />
+                      <button
+                        type="button"
+                        aria-label="この追加画像を削除"
+                        onClick={() => setWorkForm((prev) => ({ ...prev, images: prev.images.filter((_, i) => i !== idx) }))}
+                        style={{ position: "absolute", top: 2, right: 2, width: 18, height: 18, border: 0, background: "rgba(16,17,18,0.85)", color: "#f3eee5", fontSize: 11, cursor: "pointer" }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                  <input
+                    ref={extraFileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files ?? []);
+                      for (const file of files) void handleExtraFileUpload(file);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="layout-editor__copy-button"
+                    disabled={uploading}
+                    onClick={() => extraFileInputRef.current?.click()}
+                  >
+                    ＋ 画像を追加
+                  </button>
+                </div>
+              </div>
 
               {workForm.category === "Photography" && (
                 <label className="layout-editor__field">

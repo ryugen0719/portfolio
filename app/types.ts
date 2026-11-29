@@ -15,6 +15,8 @@ export type ProjectItem = {
   photoSettings?: string;
   scratchStats?: ScratchStats;
   image: string;
+  /** Optional additional images for multi-image works. */
+  images?: string[];
   tags: { label: string; color: string }[];
   category: string;
   link: string;
