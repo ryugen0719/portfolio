@@ -203,10 +203,48 @@ export function ProjectLightbox({
   }, [onNext]);
 
   const currentImageRef = useRef(currentImage);
-  const [imageState, setImageState] = useState<{ src: string; status: "loaded" | "error" } | null>(null);
+  const [imageState, setImageState] = useState<{
+    src: string;
+    status: "loaded" | "error";
+    naturalWidth?: number;
+    naturalHeight?: number;
+  } | null>(null);
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() =>
+    typeof window === "undefined" ? { w: 1280, h: 800 } : { w: window.innerWidth, h: window.innerHeight },
+  );
   const imageLoaded = imageState?.src === currentImage && imageState.status === "loaded";
   const imageFailed = imageState?.src === currentImage && imageState.status === "error";
   const blurDataURL = imageBlurPlaceholders[currentImage];
+
+  useEffect(() => {
+    const handleResize = () => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+    };
+    window.addEventListener("resize", handleResize, { passive: true });
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  const artworkLayout = (() => {
+    if (!imageLoaded || !imageState?.naturalWidth || !imageState?.naturalHeight) {
+      return { style: undefined as CSSProperties | undefined, captionBelow: false, isNarrowOverlay: false };
+    }
+    const nw = imageState.naturalWidth;
+    const nh = imageState.naturalHeight;
+    const isMobile = viewport.w <= 760;
+    const maxW = imageOnly ? viewport.w * 0.94 : Math.min(viewport.w * (isMobile ? 0.94 : 0.9), 1440);
+    const maxH = imageOnly ? viewport.h * 0.92 : Math.min(viewport.h * (isMobile ? 0.76 : 0.84), 920);
+    const fitScale = Math.min(maxW / nw, maxH / nh);
+    const scale = fitScale > 1 ? Math.min(fitScale, 2.4) : fitScale;
+    const renderW = Math.max(1, Math.round(nw * scale));
+    const renderH = Math.max(1, Math.round(nh * scale));
+    const captionBelow = renderW < 460 || renderH < 340;
+    const isNarrowOverlay = !captionBelow && renderW < 640;
+    return {
+      style: { width: `${renderW}px`, height: `${renderH}px` } as CSSProperties,
+      captionBelow,
+      isNarrowOverlay,
+    };
+  })();
 
   const originStyle = (() => {
     if (!originRect || typeof window === "undefined") return undefined;
@@ -371,7 +409,7 @@ export function ProjectLightbox({
         <div className="project-lightbox__stage">
           <figure
             key={item.id}
-            className={`project-lightbox__frame${frameDirectionClass}`}
+            className={`project-lightbox__frame${frameDirectionClass}${artworkLayout.captionBelow ? " is-caption-below" : ""}`}
             style={navDirection === "initial" || isClosing ? originStyle : undefined}
             onClick={(event) => event.stopPropagation()}
           >
@@ -418,10 +456,19 @@ export function ProjectLightbox({
                 sizes="(max-width: 760px) 94vw, 92vw"
                 placeholder={blurDataURL ? "blur" : "empty"}
                 blurDataURL={blurDataURL}
+                style={artworkLayout.style}
                 className={`project-lightbox__artwork${imageLoaded || blurDataURL ? " is-loaded" : ""}`}
                 onClick={onClose}
-                onLoad={() => {
-                  if (currentImageRef.current === currentImage) setImageState({ src: currentImage, status: "loaded" });
+                onLoad={(event) => {
+                  const img = event.currentTarget;
+                  if (currentImageRef.current === currentImage) {
+                    setImageState({
+                      src: currentImage,
+                      status: "loaded",
+                      naturalWidth: img.naturalWidth || undefined,
+                      naturalHeight: img.naturalHeight || undefined,
+                    });
+                  }
                 }}
                 onError={() => {
                   if (currentImageRef.current === currentImage) setImageState({ src: currentImage, status: "error" });
@@ -429,10 +476,10 @@ export function ProjectLightbox({
               />
             )}
 
-            {/* Title & description overlaid inside the bottom of the artwork */}
+            {/* Title & description overlaid inside the bottom of the artwork (or stacked below if image is very small/narrow) */}
             {!imageOnly && (
               <figcaption
-                className={`project-lightbox__overlay${isClosing ? " is-closing" : ""}`}
+                className={`project-lightbox__overlay${isClosing ? " is-closing" : ""}${artworkLayout.captionBelow ? " is-below" : ""}${artworkLayout.isNarrowOverlay ? " is-narrow" : ""}`}
                 onClick={(event) => event.stopPropagation()}
               >
                 <div className="project-lightbox__overlay-main">
