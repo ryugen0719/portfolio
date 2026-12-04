@@ -19,7 +19,7 @@ export type GridTile = {
 };
 
 export function getItemKey(item: GridItem): string {
-  return item.type === "project" || item.type === "socialLink" ? item.id : item.type;
+  return item.type === "project" || item.type === "socialLink" || item.type === "section" || item.type === "scratchBlock" ? item.id : item.type;
 }
 
 export function getCandidateTilesForSubCategory(

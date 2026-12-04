@@ -13,7 +13,9 @@ import {
   type UserTabLayouts,
 } from "./tab-layout";
 import { CellContent, ProjectLightbox } from "./components/InfoBlocks";
+import { AMBIENT_PRESETS, AmbientSoundEngine, type AmbientPresetId } from "./ambient-audio";
 import TargetCursor from "./components/TargetCursor";
+import Aurora from "./components/Aurora";
 import {
   beginCanvasPointer,
   endCanvasPointer,
@@ -107,7 +109,29 @@ function buildMobileItems(category: GridCategory): GridItem[] {
     return [brand, ...projects.filter((item) => item.tags.some((tag) => tag.label === "Blender"))];
   }
   if (category === "photography") return [brand, ...projects.filter((item) => item.category === "Photography")];
-  if (category === "scratch") return [brand, ...projects.filter((item) => item.category === "Scratch")];
+  if (category === "scratch") {
+    const scratchProjects = projects.filter((item) => item.category === "Scratch");
+    const blocks = [
+      itemsRegistry.scratchBlockStart,
+      itemsRegistry.scratchBlockLongJump,
+      itemsRegistry.scratchBlockControls,
+      itemsRegistry.scratchBlockClone,
+      itemsRegistry.scratchBlockMath,
+    ].filter((item): item is GridItem => Boolean(item));
+    return [
+      brand,
+      ...(blocks[0] ? [blocks[0]] : []),
+      ...scratchProjects.slice(0, 3),
+      ...(blocks[1] ? [blocks[1]] : []),
+      ...scratchProjects.slice(3, 8),
+      ...(blocks[2] ? [blocks[2]] : []),
+      ...scratchProjects.slice(8, 14),
+      ...(blocks[3] ? [blocks[3]] : []),
+      ...scratchProjects.slice(14, 20),
+      ...(blocks[4] ? [blocks[4]] : []),
+      ...scratchProjects.slice(20),
+    ];
+  }
   if (category === "links") return [brand, ...projects.filter((item) => item.category === "Web"), ...socialLinks];
   if (category === "profile") return [brand, ...profileItems, ...closingItems];
 
@@ -192,18 +216,45 @@ function mod(n: number, m: number): number {
 
 const TARGET_CURSOR_SELECTOR = [
   ".cell-project",
+  ".cell-scratch-block",
   ".cell-social-link",
   ".cell-switch",
   ".audio-visualizer",
   ".canvas-filter__button",
   ".canvas-control-btn",
+  ".canvas-control-btn--warp",
   ".ambient-audio",
+  ".ambient-preset-btn",
   ".project-lightbox__nav",
   ".project-lightbox__close",
   ".project-lightbox__expand-btn",
   ".project-lightbox__thumb",
   ".project-lightbox__external",
 ].join(", ");
+
+type Daypart = "morning" | "day" | "evening" | "night";
+
+function getDaypartInfo(hour: number): { id: Daypart; greeting: string } {
+  if (hour >= 5 && hour < 11) return { id: "morning", greeting: "GOOD MORNING" };
+  if (hour >= 11 && hour < 17) return { id: "day", greeting: "GOOD AFTERNOON" };
+  if (hour >= 17 && hour < 21) return { id: "evening", greeting: "GOOD EVENING" };
+  return { id: "night", greeting: "LATE NIGHT STUDIO" };
+}
+
+const AURORA_PALETTES: Record<Daypart, string[]> = {
+  morning: ["#ff9a76", "#ffd166", "#7ef9c8", "#56ccf2", "#b892ff"],
+  day: ["#48dbfb", "#5efce8", "#ffd166", "#ff7eb3", "#7b61ff"],
+  evening: ["#ff5f6d", "#ff9966", "#ffd166", "#c471ed", "#4facfe"],
+  night: ["#00f5a0", "#00d9f5", "#7b61ff", "#ff4fd8", "#38ef7d"],
+};
+
+const WALK_MILESTONES = [
+  { meters: 15, text: "15m 探索 — ギャラリー散歩中" },
+  { meters: 50, text: "50m 探索 — だいぶ奥まで来ました" },
+  { meters: 100, text: "100m 探索 — 無限キャンバスの旅人" },
+] as const;
+
+const SPARK_COLORS = ["#f6cf78", "#7ed6df", "#ff9eb5", "#9be29b", "#f9f3e7"] as const;
 
 /* ════════════════════════════════════════════
    Main Component
@@ -212,11 +263,13 @@ export default function PortfolioPage() {
   /* ── State ── */
   const mounted = useSyncExternalStore(() => () => { }, () => true, () => false);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [isPageHidden, setIsPageHidden] = useState(false);
   const [gridWindow, setGridWindow] = useState({ startCol: -2, endCol: 8, startRow: -2, endRow: 6 });
   const [zoomPercent, setZoomPercent] = useState(100);
   const [isDragging, setIsDragging] = useState(false);
   const [hintVisible, setHintVisible] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(false);
+  const [ambientPreset, setAmbientPreset] = useState<AmbientPresetId>("gallery-mist");
   const [audioAnalyser, setAudioAnalyser] = useState<AnalyserNode | null>(null);
   const [activeCategory, setActiveCategory] = useState<GridCategory>("all");
   const [userTabLayouts, setUserTabLayouts] = useState<UserTabLayouts>({});
@@ -236,6 +289,9 @@ export default function PortfolioPage() {
   const [starfallActive, setStarfallActive] = useState(false);
   const [starfallRun, setStarfallRun] = useState(0);
   const starfallTimerRef = useRef<number | null>(null);
+  const [daypartInfo, setDaypartInfo] = useState<{ id: Daypart; greeting: string } | null>(null);
+  const [warpedProjectId, setWarpedProjectId] = useState<string | null>(null);
+  const [galleryToast, setGalleryToast] = useState<string | null>(null);
   const visibleCellsRef = useRef<VisibleCell[]>([]);
   const pendingCategoryRef = useRef<GridCategory>("all");
   const filteredGrid = useMemo(() => buildFilteredGrid(displayCategory, userTabLayouts), [displayCategory, userTabLayouts]);
@@ -349,15 +405,31 @@ export default function PortfolioPage() {
   const mobileCanvasModeButtonRef = useRef<HTMLButtonElement | null>(null);
   const mobileListModeButtonRef = useRef<HTMLButtonElement | null>(null);
   const previousDisplayModeRef = useRef("canvas");
-  const ambientAudioRef = useRef<HTMLAudioElement>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const audioAnalyserRef = useRef<AnalyserNode | null>(null);
+  const ambientEngineRef = useRef<AmbientSoundEngine | null>(null);
   const uiSoundRef = useRef<HTMLAudioElement>(null);
-  const audioFadeFrameRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastMouseRef = useRef({ x: 0, y: 0, t: 0 });
   const hasScrolledRef = useRef(false);
   const brandTapRef = useRef({ count: 0, lastAt: 0 });
+  const telemetryRef = useRef<HTMLSpanElement>(null);
+  const sparkLayerRef = useRef<HTMLDivElement>(null);
+  const filterTrackRef = useRef<HTMLDivElement>(null);
+  const filterIndicatorRef = useRef<HTMLSpanElement>(null);
+  const lastCameraPosRef = useRef<{ x: number; y: number } | null>(null);
+  const walkedPxRef = useRef(0);
+  const triggeredMilestonesRef = useRef<Set<number>>(new Set());
+  const lastWarpedIdRef = useRef<string | null>(null);
+  const warpTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showGalleryToast = useCallback((message: string, durationMs = 2500) => {
+    setGalleryToast(message);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setGalleryToast(null);
+      toastTimerRef.current = null;
+    }, durationMs);
+  }, []);
 
   // Zero-rerender GPU transform update: moves the entire world layer in one composite op
   // and only triggers React state when the visible grid window or zoom % actually changes.
@@ -382,6 +454,30 @@ export default function PortfolioPage() {
       particlesLayerRef.current.style.setProperty("--particle-mid-y", `${(-cam.y * z * 0.35).toFixed(1)}px`);
       particlesLayerRef.current.style.setProperty("--particle-near-x", `${(-cam.x * z * 0.85).toFixed(1)}px`);
       particlesLayerRef.current.style.setProperty("--particle-near-y", `${(-cam.y * z * 0.85).toFixed(1)}px`);
+    }
+
+    const lastPos = lastCameraPosRef.current;
+    if (lastPos) {
+      const dist = Math.hypot(cam.x - lastPos.x, cam.y - lastPos.y);
+      if (dist > 0.2 && dist < 3000) {
+        walkedPxRef.current += dist;
+      }
+    }
+    lastCameraPosRef.current = { x: cam.x, y: cam.y };
+
+    const meters = walkedPxRef.current / 220;
+    if (telemetryRef.current) {
+      const rx = Math.round(cam.x / 20);
+      const ry = Math.round(cam.y / 20);
+      const sx = `${rx >= 0 ? "+" : "-"}${String(Math.abs(rx)).padStart(3, "0")}`;
+      const sy = `${ry >= 0 ? "+" : "-"}${String(Math.abs(ry)).padStart(3, "0")}`;
+      telemetryRef.current.textContent = `POS ${sx}, ${sy}  ·  ${meters.toFixed(1)}m`;
+    }
+    for (const m of WALK_MILESTONES) {
+      if (meters >= m.meters && !triggeredMilestonesRef.current.has(m.meters)) {
+        triggeredMilestonesRef.current.add(m.meters);
+        showGalleryToast(m.text, 3000);
+      }
     }
 
     const nextZoomPercent = Math.round(z * 100);
@@ -409,7 +505,122 @@ export default function PortfolioPage() {
       gridWindowRef.current = next;
       setGridWindow(next);
     }
-  }, []);
+  }, [showGalleryToast]);
+
+  useEffect(() => {
+    if (!mounted) return;
+    const applyDaypart = () => {
+      const info = getDaypartInfo(new Date().getHours());
+      document.body.dataset.daypart = info.id;
+      setDaypartInfo((prev) => (prev?.id === info.id ? prev : info));
+    };
+    const rafId = window.requestAnimationFrame(applyDaypart);
+    const intervalId = window.setInterval(applyDaypart, 60_000);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearInterval(intervalId);
+      delete document.body.dataset.daypart;
+    };
+  }, [mounted]);
+
+  useEffect(() => {
+    if (!mounted || isMobile) return;
+    let cancelled = false;
+    const syncIndicator = (immediate: boolean) => {
+      if (cancelled) return;
+      const track = filterTrackRef.current;
+      const indicator = filterIndicatorRef.current;
+      if (!track || !indicator) return;
+      const activeBtn = track.querySelector<HTMLButtonElement>(".canvas-filter__button.is-active");
+      if (!activeBtn) {
+        indicator.style.opacity = "0";
+        return;
+      }
+      const isInitial = indicator.dataset.ready !== "1";
+      if (immediate || isInitial) {
+        indicator.style.transition = "none";
+      }
+      indicator.style.width = `${activeBtn.offsetWidth}px`;
+      indicator.style.transform = `translate3d(${activeBtn.offsetLeft}px, 0, 0)`;
+      indicator.style.opacity = "1";
+      if (immediate || isInitial) {
+        void indicator.offsetWidth;
+        indicator.style.transition = "";
+        indicator.dataset.ready = "1";
+      } else {
+        const nav = track.parentElement;
+        if (nav && nav.scrollWidth > nav.clientWidth + 2) {
+          activeBtn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+        }
+      }
+    };
+    const rafId = window.requestAnimationFrame(() => syncIndicator(false));
+    const onResize = () => syncIndicator(true);
+    window.addEventListener("resize", onResize, { passive: true });
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && filterTrackRef.current) {
+      resizeObserver = new ResizeObserver(() => syncIndicator(true));
+      resizeObserver.observe(filterTrackRef.current);
+    }
+    void document.fonts?.ready.then(() => syncIndicator(true));
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", onResize);
+      resizeObserver?.disconnect();
+    };
+  }, [mounted, isMobile, activeCategory, isMobileViewport, userTabLayouts]);
+
+  useEffect(() => {
+    if (!mounted) return;
+    let downPos: { x: number; y: number } | null = null;
+    const onPointerDown = (event: PointerEvent) => {
+      downPos = { x: event.clientX, y: event.clientY };
+    };
+    const onPointerUp = (event: PointerEvent) => {
+      if (!downPos) return;
+      const moved = Math.hypot(event.clientX - downPos.x, event.clientY - downPos.y);
+      downPos = null;
+      if (moved >= 6) return;
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const layer = sparkLayerRef.current;
+      if (!layer) return;
+
+      const ringColor = SPARK_COLORS[Math.floor(Math.random() * SPARK_COLORS.length)];
+      const ring = document.createElement("span");
+      ring.className = "click-spark-ring";
+      ring.style.left = `${event.clientX}px`;
+      ring.style.top = `${event.clientY}px`;
+      ring.style.setProperty("--spark-color", ringColor);
+      ring.addEventListener("animationend", () => ring.remove(), { once: true });
+      layer.appendChild(ring);
+
+      const count = 7;
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+        const dist = 20 + Math.random() * 24;
+        const size = 3 + Math.random() * 2.5;
+        const color = SPARK_COLORS[Math.floor(Math.random() * SPARK_COLORS.length)];
+        const dot = document.createElement("span");
+        dot.className = "click-spark";
+        dot.style.left = `${event.clientX}px`;
+        dot.style.top = `${event.clientY}px`;
+        dot.style.width = `${size.toFixed(1)}px`;
+        dot.style.height = `${size.toFixed(1)}px`;
+        dot.style.setProperty("--sx", `${(Math.cos(angle) * dist).toFixed(1)}px`);
+        dot.style.setProperty("--sy", `${(Math.sin(angle) * dist).toFixed(1)}px`);
+        dot.style.setProperty("--spark-color", color);
+        dot.addEventListener("animationend", () => dot.remove(), { once: true });
+        layer.appendChild(dot);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("pointerup", onPointerUp, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+    };
+  }, [mounted]);
 
   useEffect(() => {
     vpSizeRef.current = vpSize;
@@ -419,7 +630,6 @@ export default function PortfolioPage() {
 
   /* ── Mount ── */
   useEffect(() => {
-    const ambientAudio = ambientAudioRef.current;
     const update = () => {
       setVpSize({ w: window.innerWidth, h: window.innerHeight });
       setIsMobileViewport(window.matchMedia("(max-width: 767px)").matches);
@@ -449,6 +659,7 @@ export default function PortfolioPage() {
     // Pause ambient animations when the tab is hidden to save CPU/GPU.
     const onVisibilityChange = () => {
       document.body.classList.toggle("is-page-hidden", document.hidden);
+      setIsPageHidden(document.hidden);
     };
     onVisibilityChange();
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -459,15 +670,20 @@ export default function PortfolioPage() {
       window.removeEventListener("resize", update);
       clearTimeout(loadingTimer);
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      if (audioFadeFrameRef.current !== null) cancelAnimationFrame(audioFadeFrameRef.current);
-      ambientAudio?.pause();
-      if (audioContextRef.current) void audioContextRef.current.close();
+      ambientEngineRef.current?.dispose();
+      ambientEngineRef.current = null;
       if (categoryTransitionTimerRef.current !== null) window.clearTimeout(categoryTransitionTimerRef.current);
       if (suppressClickTimerRef.current !== null) {
         window.clearTimeout(suppressClickTimerRef.current);
       }
       if (lightboxCloseTimerRef.current !== null) {
         window.clearTimeout(lightboxCloseTimerRef.current);
+      }
+      if (warpTimerRef.current !== null) {
+        window.clearTimeout(warpTimerRef.current);
+      }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
       }
     };
   }, [syncCameraState]);
@@ -588,106 +804,67 @@ export default function PortfolioPage() {
     setActiveProject(project);
   }, [playUiSound]);
 
-  const fadeAmbientAudio = useCallback((audio: HTMLAudioElement, targetVolume: number, duration: number, onComplete?: () => void) => {
-    if (audioFadeFrameRef.current !== null) cancelAnimationFrame(audioFadeFrameRef.current);
-    const startVolume = audio.volume;
-    let startTime = 0;
-    const step = (time: number) => {
-      if (!startTime) startTime = time;
-      const progress = Math.min(1, (time - startTime) / duration);
-      const eased = progress * progress * (3 - 2 * progress);
-      audio.volume = startVolume + (targetVolume - startVolume) * eased;
-      if (progress < 1) {
-        audioFadeFrameRef.current = requestAnimationFrame(step);
-      } else {
-        audioFadeFrameRef.current = null;
-        onComplete?.();
-      }
-    };
-    audioFadeFrameRef.current = requestAnimationFrame(step);
-  }, []);
-
-  const ensureAudioAnalyser = useCallback(async (audio: HTMLAudioElement) => {
-    if (!audioAnalyserRef.current && typeof window.AudioContext !== "undefined") {
-      try {
-        const context = new AudioContext();
-        const analyser = context.createAnalyser();
-        analyser.fftSize = 128;
-        analyser.smoothingTimeConstant = 0.82;
-        const source = context.createMediaElementSource(audio);
-        source.connect(analyser);
-        analyser.connect(context.destination);
-        audioContextRef.current = context;
-        audioAnalyserRef.current = analyser;
-        setAudioAnalyser(analyser);
-      } catch {
-        // Keep the existing audio control working if Web Audio is unavailable.
-      }
+  const getAmbientEngine = useCallback(() => {
+    if (!ambientEngineRef.current) {
+      ambientEngineRef.current = new AmbientSoundEngine();
     }
-    if (audioContextRef.current?.state === "suspended") {
-      await audioContextRef.current.resume().catch(() => undefined);
-    }
+    return ambientEngineRef.current;
   }, []);
 
   const toggleAmbientAudio = useCallback(async () => {
-    const audio = ambientAudioRef.current;
-    if (!audio) return;
-
-    await ensureAudioAnalyser(audio);
-
-    if (audioFadeFrameRef.current !== null) {
-      cancelAnimationFrame(audioFadeFrameRef.current);
-      audioFadeFrameRef.current = null;
-    }
+    const engine = getAmbientEngine();
     if (soundEnabled) {
+      engine.stop();
       setSoundEnabled(false);
-      fadeAmbientAudio(audio, 0, 1200, () => audio.pause());
       return;
     }
-    audio.volume = 0;
-    try {
-      await audio.play();
-      setSoundEnabled(true);
-    } catch {
-      audio.pause();
-      setSoundEnabled(false);
+    engine.setPreset(ambientPreset);
+    const ok = await engine.start(activeProject ? 0.12 : 0.24);
+    setAudioAnalyser(engine.getAnalyser());
+    setSoundEnabled(ok);
+  }, [activeProject, ambientPreset, getAmbientEngine, soundEnabled]);
+
+  const cycleAmbientPreset = useCallback(async () => {
+    const currentIndex = AMBIENT_PRESETS.findIndex((p) => p.id === ambientPreset);
+    const next = AMBIENT_PRESETS[(currentIndex + 1) % AMBIENT_PRESETS.length];
+    setAmbientPreset(next.id);
+    const engine = getAmbientEngine();
+    engine.setPreset(next.id);
+    if (!soundEnabled) {
+      const ok = await engine.start(activeProject ? 0.12 : 0.24);
+      setAudioAnalyser(engine.getAnalyser());
+      setSoundEnabled(ok);
     }
-  }, [ensureAudioAnalyser, fadeAmbientAudio, soundEnabled]);
+  }, [activeProject, ambientPreset, getAmbientEngine, soundEnabled]);
 
   useEffect(() => {
     if (!mounted) return;
-    const audio = ambientAudioRef.current;
-    if (!audio) return;
-
+    const engine = getAmbientEngine();
+    engine.setPreset("gallery-mist");
     let cancelled = false;
-    audio.volume = 0;
-    void audio.play().then(() => {
+    void engine.start(0.24).then((started) => {
       if (cancelled) {
-        audio.pause();
+        engine.stop();
         return;
       }
-      void ensureAudioAnalyser(audio);
-      setSoundEnabled(true);
-    }).catch(() => {
-      audio.pause();
-      if (!cancelled) setSoundEnabled(false);
+      if (started) {
+        setAudioAnalyser(engine.getAnalyser());
+        setSoundEnabled(true);
+      } else {
+        setSoundEnabled(false);
+      }
     });
 
     return () => {
       cancelled = true;
-      if (audioFadeFrameRef.current !== null) {
-        cancelAnimationFrame(audioFadeFrameRef.current);
-        audioFadeFrameRef.current = null;
-      }
-      audio.pause();
+      engine.stop();
     };
-  }, [ensureAudioAnalyser, mounted]);
+  }, [getAmbientEngine, mounted]);
 
   useEffect(() => {
-    const audio = ambientAudioRef.current;
-    if (!audio || !soundEnabled) return;
-    fadeAmbientAudio(audio, activeProject ? 0.12 : 0.24, activeProject ? 900 : 1800);
-  }, [activeProject, fadeAmbientAudio, soundEnabled]);
+    if (!soundEnabled) return;
+    ambientEngineRef.current?.setVolume(activeProject ? 0.12 : 0.24, activeProject ? 0.9 : 1.8);
+  }, [activeProject, soundEnabled]);
 
   const selectCategory = useCallback((category: GridCategory) => {
     if (category === activeCategory) return;
@@ -1074,6 +1251,49 @@ export default function PortfolioPage() {
     focusCameraOnProject(nextProject.id);
   }, [activeProjectIndex, categoryProjects, focusCameraOnProject, playUiSound]);
 
+  const warpToRandomProject = useCallback(() => {
+    if (categoryProjects.length === 0) return;
+    const pool = categoryProjects.length > 1
+      ? categoryProjects.filter((p) => p.id !== lastWarpedIdRef.current)
+      : categoryProjects;
+    const picked = pool[Math.floor(Math.random() * pool.length)];
+    if (!picked) return;
+
+    lastWarpedIdRef.current = picked.id;
+    playUiSound();
+    ambientEngineRef.current?.playSparkChime();
+
+    if (isMobile) {
+      setActiveProjectOrigin(null);
+      setActiveProject(picked);
+      return;
+    }
+
+    focusCameraOnProject(picked.id);
+    setWarpedProjectId(picked.id);
+    if (warpTimerRef.current !== null) window.clearTimeout(warpTimerRef.current);
+    warpTimerRef.current = window.setTimeout(() => {
+      setWarpedProjectId(null);
+      warpTimerRef.current = null;
+    }, 2400);
+    showGalleryToast(`WARPED TO — ${picked.title}`, 2600);
+  }, [categoryProjects, focusCameraOnProject, isMobile, playUiSound, showGalleryToast]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (activeProject || isMobile) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.matches("input, textarea, [contenteditable='true']")) return;
+      if (event.key.toLowerCase() === "r") {
+        event.preventDefault();
+        warpToRandomProject();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeProject, isMobile, warpToRandomProject]);
+
   /* ── Calculate visible cells (only recomputes when crossing cell boundaries) ── */
   const visibleCells = useMemo(() => {
     const cells: VisibleCell[] = [];
@@ -1183,6 +1403,24 @@ export default function PortfolioPage() {
         <>
           {/* Background layers */}
           <div className="canvas-bg" />
+          {!spotlightModeOn && (
+            <div className="canvas-aurora" aria-hidden="true">
+              <Aurora
+                colorStops={AURORA_PALETTES[daypartInfo?.id ?? "day"]}
+                amplitude={1.15}
+                blend={0.62}
+                speed={0.55}
+                height={0.52}
+                glow={0.65}
+                brightness={0.88}
+                layers={3}
+                opacity={0.54}
+                mouseInteraction={!isMobileViewport}
+                paused={isPageHidden || Boolean(activeProject)}
+                dpr={1.25}
+              />
+            </div>
+          )}
           <div ref={gridTexRef} className="canvas-grid-tex" />
           <div ref={particlesLayerRef} id="particles-js" className="particles-layer" aria-hidden="true">
             <span className="parallax-particles parallax-particles--far" />
@@ -1229,6 +1467,7 @@ export default function PortfolioPage() {
             }}
           />
 
+          <div ref={sparkLayerRef} className="click-spark-layer" aria-hidden="true" />
           {/* Vignette overlay for edge darkening */}
           <div className="vignette" />
           {spotlightModeOn && !isMobileViewport && !showMobileList && <div className="darkroom-overlay" aria-hidden="true" />}
@@ -1238,36 +1477,35 @@ export default function PortfolioPage() {
             <span className="canvas-label__rule" />
             <span>RYUGEN</span>
             <span className="canvas-label__divider">/</span>
-            <span className="canvas-label__muted">ABOUT ME / CREATIVE WORK</span>
+            <span className="canvas-label__daydot" aria-hidden="true" />
+            <span className="canvas-label__muted">{daypartInfo ? daypartInfo.greeting : "ABOUT ME / CREATIVE WORK"}</span>
           </div>}
           {!isMobile && <div className="canvas-label canvas-label--right">
             <span className="canvas-label__muted">3D / PHOTO / PROGRAMMING</span>
             <span className="canvas-label__rule" />
           </div>}
 
-          {!isMobile && <nav className="canvas-filter" aria-label="作品カテゴリー">
-            <span className="canvas-filter__label">VIEW</span>
-            {GRID_CATEGORIES.map(({ id, label }) => (
-              <button
-                type="button"
-                key={id}
-                className={`canvas-filter__button${activeCategory === id ? " is-active" : ""}`}
-                aria-pressed={activeCategory === id}
-                onClick={() => selectCategory(id)}
-              >
-                <span>{label}</span>
-                <span className="canvas-filter__count">{gridCategoryCounts[id].toString().padStart(2, "0")}</span>
-              </button>
-            ))}
-          </nav>}
+          {!isMobile && (
+            <nav className="canvas-filter" aria-label="作品カテゴリー">
+              <span className="canvas-filter__label">VIEW</span>
+              <div ref={filterTrackRef} className="canvas-filter__track">
+                <span ref={filterIndicatorRef} className="canvas-filter__indicator" aria-hidden="true" />
+                {GRID_CATEGORIES.map(({ id, label }) => (
+                  <button
+                    type="button"
+                    key={id}
+                    className={`canvas-filter__button${activeCategory === id ? " is-active" : ""}`}
+                    aria-pressed={activeCategory === id}
+                    onClick={() => selectCategory(id)}
+                  >
+                    <span className="canvas-filter__text">{label}</span>
+                    <span className="canvas-filter__count">{gridCategoryCounts[id].toString().padStart(2, "0")}</span>
+                  </button>
+                ))}
+              </div>
+            </nav>
+          )}
 
-          <audio
-            ref={ambientAudioRef}
-            className="ambient-audio-source"
-            src="/audio/atlasaudio-drone-ambient-518685.mp3"
-            loop
-            preload="none"
-          />
           <audio
             ref={uiSoundRef}
             className="ambient-audio-source"
@@ -1297,6 +1535,18 @@ export default function PortfolioPage() {
                   EDITOR
                 </Link>
               )}
+              {categoryProjects.length > 0 && (
+                <button
+                  type="button"
+                  className="canvas-control-btn canvas-control-btn--warp"
+                  aria-label="ランダムな作品へワープ (R)"
+                  title="ランダムな作品へワープ (R)"
+                  onClick={warpToRandomProject}
+                >
+                  <span className="canvas-control-btn__spark" aria-hidden="true">✦</span>
+                  <span>WARP</span>
+                </button>
+              )}
               <button
                 type="button"
                 className="canvas-control-btn"
@@ -1305,6 +1555,17 @@ export default function PortfolioPage() {
               >
                 CENTER
               </button>
+              {soundEnabled && (
+                <button
+                  type="button"
+                  className="ambient-preset-btn"
+                  aria-label={`BGMプリセットを切替（現在: ${(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).label}）`}
+                  title={`プリセット切替: ${(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).label}`}
+                  onClick={cycleAmbientPreset}
+                >
+                  <span>{(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).shortLabel}</span>
+                </button>
+              )}
               <button
                 type="button"
                 className={`ambient-audio${soundEnabled ? " is-playing" : ""}`}
@@ -1318,6 +1579,13 @@ export default function PortfolioPage() {
             </div>
           )}
 
+          {!isMobile && (
+            <div className="canvas-telemetry" aria-hidden="true">
+              <span className="canvas-telemetry__dot" />
+              <span ref={telemetryRef}>POS +000, +000  ·  0.0m</span>
+            </div>
+          )}
+
           {isMobile && (
             <header className="mobile-header">
               <div className="mobile-header__top">
@@ -1325,18 +1593,41 @@ export default function PortfolioPage() {
                   <span className="canvas-label__rule" aria-hidden="true" />
                   <span>RYUGEN</span>
                 </div>
-                <button
-                  type="button"
-                  className={`mobile-audio${soundEnabled ? " is-playing" : ""}`}
-                  aria-label={soundEnabled ? "BGMを停止" : "BGMを再生"}
-                  aria-pressed={soundEnabled}
-                  onClick={toggleAmbientAudio}
-                >
-                  <span className="ambient-audio__indicator" aria-hidden="true" />
-                  <span>{soundEnabled ? "SOUND ON" : "SOUND OFF"}</span>
-                </button>
+                <div className="mobile-audio-group">
+                  {soundEnabled && (
+                    <button
+                      type="button"
+                      className="ambient-preset-btn"
+                      aria-label={`BGMプリセットを切替（現在: ${(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).label}）`}
+                      onClick={cycleAmbientPreset}
+                    >
+                      <span>{(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).shortLabel}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`mobile-audio${soundEnabled ? " is-playing" : ""}`}
+                    aria-label={soundEnabled ? "BGMを停止" : "BGMを再生"}
+                    aria-pressed={soundEnabled}
+                    onClick={toggleAmbientAudio}
+                  >
+                    <span className="ambient-audio__indicator" aria-hidden="true" />
+                    <span>{soundEnabled ? "SOUND ON" : "SOUND OFF"}</span>
+                  </button>
+                </div>
               </div>
               <div className="mobile-header__modes" aria-label="表示モード">
+                {categoryProjects.length > 0 && (
+                  <button
+                    type="button"
+                    className="mobile-view-mode mobile-view-mode--random"
+                    aria-label="ランダムな作品を開く"
+                    onClick={warpToRandomProject}
+                  >
+                    <span aria-hidden="true">✦</span>
+                    <span>RANDOM</span>
+                  </button>
+                )}
                 <button
                   ref={mobileCanvasModeButtonRef}
                   type="button"
@@ -1357,7 +1648,7 @@ export default function PortfolioPage() {
                     aria-pressed={activeCategory === id}
                     onClick={() => selectCategory(id)}
                   >
-                    <span>{label}</span>
+                    <span className="canvas-filter__text">{label}</span>
                     <span className="canvas-filter__count">{MOBILE_CATEGORY_COUNTS[id].toString().padStart(2, "0")}</span>
                   </button>
                 ))}
@@ -1418,7 +1709,7 @@ export default function PortfolioPage() {
                 {outgoingCells.map(({ key, item, x, y, w, h, scale = 1 }) => (
                   <div
                     key={key}
-                    className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "status", "countdown", "iss", "quote", "stat"].includes(item.type) ? " canvas-cell--text" : ""}`}
+                    className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "scratchBlock" ? " canvas-cell--scratch-block" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "status", "countdown", "iss", "quote", "stat", "section", "creativeFocus", "journey", "archiveStats"].includes(item.type) ? " canvas-cell--text" : ""}`}
                     style={{
                       width: w,
                       height: h,
@@ -1427,7 +1718,7 @@ export default function PortfolioPage() {
                     }}
                   >
                     <div className="canvas-cell__reveal">
-                      <CellContent item={item} imageSizes={`${Math.ceil(w)}px`} onProjectSelect={selectProject} audioAnalyser={audioAnalyser} soundEnabled={soundEnabled} onAudioToggle={toggleAmbientAudio} brandVariant={displayCategory} spotlightOn={spotlightModeOn} onSpotlightToggle={toggleSpotlightMode} />
+                      <CellContent item={item} imageSizes={`${Math.ceil(w)}px`} onProjectSelect={selectProject} audioAnalyser={audioAnalyser} soundEnabled={soundEnabled} audioLabel={(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).label.toUpperCase()} onAudioToggle={toggleAmbientAudio} brandVariant={displayCategory} spotlightOn={spotlightModeOn} onSpotlightToggle={toggleSpotlightMode} />
                     </div>
                   </div>
                 ))}
@@ -1441,7 +1732,7 @@ export default function PortfolioPage() {
               {visibleCells.map(({ key, item, x, y, w, h, delayMs }) => (
                 <div
                   key={key}
-                  className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "status", "countdown", "iss", "quote", "stat"].includes(item.type) ? " canvas-cell--text" : ""}`}
+                  className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "scratchBlock" ? " canvas-cell--scratch-block" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "status", "countdown", "iss", "quote", "stat", "section", "creativeFocus", "journey", "archiveStats"].includes(item.type) ? " canvas-cell--text" : ""}${item.type === "project" && warpedProjectId === item.id ? " is-warped" : ""}`}
                   style={{
                     width: w,
                     height: h,
@@ -1456,6 +1747,7 @@ export default function PortfolioPage() {
                       onProjectSelect={selectProject}
                       audioAnalyser={audioAnalyser}
                       soundEnabled={soundEnabled}
+                      audioLabel={(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).label.toUpperCase()}
                       onAudioToggle={toggleAmbientAudio}
                       brandVariant={displayCategory}
                       spotlightOn={spotlightModeOn}
@@ -1483,7 +1775,7 @@ export default function PortfolioPage() {
                   <div key={displayCategory} className="mobile-grid">
                     {mobileItems.map((item, index) => (
                       <article
-                        key={item.type === "project" || item.type === "socialLink" ? item.id : `${item.type}-${index}`}
+                        key={item.type === "project" || item.type === "socialLink" || item.type === "scratchBlock" ? item.id : `${item.type}-${index}`}
                         className={`mobile-card mobile-card--${item.type}`}
                       >
                         <CellContent
@@ -1492,6 +1784,7 @@ export default function PortfolioPage() {
                           onProjectSelect={selectProject}
                           audioAnalyser={audioAnalyser}
                           soundEnabled={soundEnabled}
+                          audioLabel={(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).label.toUpperCase()}
                           onAudioToggle={toggleAmbientAudio}
                           brandVariant={displayCategory}
                           presentation="list"
@@ -1507,6 +1800,12 @@ export default function PortfolioPage() {
               </section>
               <footer className="mobile-footer">RYUGEN <span>·</span> DESIGN / CODE / IMAGE</footer>
             </main>
+          )}
+          {galleryToast && (
+            <div key={galleryToast} className="gallery-toast" role="status" aria-live="polite">
+              <span className="gallery-toast__icon" aria-hidden="true">✦</span>
+              <span>{galleryToast}</span>
+            </div>
           )}
         </>
       )}

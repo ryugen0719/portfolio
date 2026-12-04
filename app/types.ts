@@ -17,6 +17,8 @@ export type ProjectItem = {
   image: string;
   /** Optional additional images for multi-image works. */
   images?: string[];
+  /** Optional looping MP4 video shown when opening the work detail. */
+  video?: string;
   tags: { label: string; color: string }[];
   category: string;
   link: string;
@@ -46,12 +48,46 @@ export type GridPlacement = {
 };
 
 export type StatItem = { type: "stat"; number: string; label: string };
+export type SectionCardItem = {
+  type: "section";
+  id: string;
+  eyebrow: string;
+  title: string;
+  description: string;
+  count?: string;
+};
 export type SpacerItem = {
   type: "spacer";
   variant: "orbit" | "diamond" | "rings" | "grid" | "radial";
 };
 export type InfoItem = {
-  type: "about" | "specs" | "skills" | "apps" | "visualizer" | "status" | "quote" | "brand" | "empty" | "countdown" | "iss";
+  type:
+    | "about"
+    | "specs"
+    | "skills"
+    | "apps"
+    | "visualizer"
+    | "status"
+    | "quote"
+    | "brand"
+    | "empty"
+    | "countdown"
+    | "iss"
+    | "creativeFocus"
+    | "journey"
+    | "archiveStats";
 };
 
-export type GridItem = ProjectItem | SocialLinkItem | StatItem | SpacerItem | InfoItem;
+export type ScratchBlockItem = {
+  type: "scratchBlock";
+  id: string;
+  badge: string;
+  title: string;
+  description: string;
+  src: string;
+  width: number;
+  height: number;
+  accent: "coral" | "gold" | "blue" | "emerald" | "violet";
+};
+
+export type GridItem = ProjectItem | SocialLinkItem | StatItem | SectionCardItem | SpacerItem | InfoItem | ScratchBlockItem;

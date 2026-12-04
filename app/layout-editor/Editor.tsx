@@ -235,13 +235,23 @@ export default function LayoutEditorPage() {
   const itemIdsForTab = useCallback((tab: GridCategory): string[] => {
     if (tab === "all") return Object.keys(dynamicRegistry);
     if (tab === "blender") return ["brand", ...projectList.filter((p) => p.tags.some((t) => t.label === "Blender") || p.category === "3D").map((p) => p.id)];
-    if (tab === "photography") return ["brand", ...projectList.filter((p) => p.category === "Photography").map((p) => p.id)];
-    if (tab === "scratch") return ["brand", ...projectList.filter((p) => p.category === "Scratch").map((p) => p.id)];
+    if (tab === "photography") return ["brand", "sectionPhotoSpring", "sectionPhotoNature", "sectionPhotoArch", "sectionPhotoMono", ...projectList.filter((p) => p.category === "Photography").map((p) => p.id)].filter((id) => id in dynamicRegistry);
+    if (tab === "scratch") {
+      return [
+        "brand",
+        "scratchBlockStart",
+        "scratchBlockLongJump",
+        "scratchBlockControls",
+        "scratchBlockClone",
+        "scratchBlockMath",
+        ...projectList.filter((p) => p.category === "Scratch").map((p) => p.id),
+      ].filter((id) => id in dynamicRegistry);
+    }
     if (tab === "links") {
       const socials = Object.values(dynamicRegistry).filter((i) => i.type === "socialLink").map((i) => i.id);
-      return ["brand", ...projectList.filter((p) => p.category === "Web").map((p) => p.id), ...socials];
+      return ["brand", "sectionSns", "sectionWebApps", ...projectList.filter((p) => p.category === "Web").map((p) => p.id), ...socials].filter((id) => id in dynamicRegistry);
     }
-    return ["brand", "about", "skills", "specs", "apps", "visualizer", "iss", "countdown", "status", "quote"].filter((id) => id in dynamicRegistry);
+    return ["brand", "sectionProfile", "about", "creativeFocus", "journey", "archiveStats", "skills", "specs", "apps", "visualizer", "iss", "countdown", "status", "quote"].filter((id) => id in dynamicRegistry);
   }, [dynamicRegistry, projectList]);
 
   // Uses the exact same shared resolver as PortfolioPage so /layout-editor matches live view 100%
@@ -324,15 +334,22 @@ export default function LayoutEditorPage() {
   const labelFor = (id: string, itemId = id) => {
     if (itemId === "brand") return "ロゴ";
     if (itemId === "countdown") return `Countdown to ${new Date().getFullYear() + 1}`;
+    if (itemId === "creativeFocus") return "What I Make";
+    if (itemId === "journey") return "Journey";
+    if (itemId === "archiveStats") return "Works Archive";
     const item = dynamicRegistry[itemId];
     if (item?.type === "project") return item.title;
     if (item?.type === "socialLink") return item.name;
+    if (item?.type === "section") return `見出し: ${item.title}`;
+    if (item?.type === "scratchBlock") return `ブロック: ${item.title}`;
     return itemId.replaceAll("-", " ");
   };
 
   const imageFor = (id: string, itemId = id) => {
     const item = dynamicRegistry[itemId];
-    return item?.type === "project" ? item.image : null;
+    if (item?.type === "project") return item.image;
+    if (item?.type === "scratchBlock") return item.src;
+    return null;
   };
 
   const selected = placements.find((placement) => placement.id === selectedId) ?? null;

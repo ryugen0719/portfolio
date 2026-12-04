@@ -40,6 +40,9 @@ function formatProject(project: ProjectItem): string {
   if (project.images && project.images.length > 0) {
     lines.push(`    images: ${JSON.stringify(project.images)},`);
   }
+  if (project.video?.trim()) {
+    lines.push(`    video: ${JSON.stringify(project.video.trim())},`);
+  }
   const tagsStr = project.tags
     .map((tag) => `{ label: ${JSON.stringify(tag.label)}, color: ${JSON.stringify(tag.color)} }`)
     .join(", ");

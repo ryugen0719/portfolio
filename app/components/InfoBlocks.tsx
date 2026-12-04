@@ -2,9 +2,11 @@
 
 import Image from "next/image";
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
-import { GridItem, ProjectItem, SocialLinkItem } from "../types";
-import { favoriteApps, pcSpecs, skills } from "../data";
-import { imageBlurPlaceholders } from "../image-placeholders";
+import { GridItem, ProjectItem, ScratchBlockItem, SectionCardItem, SocialLinkItem } from "../types";
+import { favoriteApps, pcSpecs, projects, skills } from "../data";
+import { imageBlurPlaceholders, imageDimensions } from "../image-placeholders";
+
+type LightboxLayoutMode = "image-only" | "side" | "below" | "overlay";
 
 /* ════════════════════════════════════════════
    Cell Content Router
@@ -15,6 +17,7 @@ export const CellContent = memo(function CellContent({
   onProjectSelect,
   audioAnalyser,
   soundEnabled,
+  audioLabel,
   onAudioToggle,
   brandVariant,
   presentation = "canvas",
@@ -26,6 +29,7 @@ export const CellContent = memo(function CellContent({
   onProjectSelect: (project: ProjectItem, trigger: HTMLButtonElement) => void;
   audioAnalyser: AnalyserNode | null;
   soundEnabled: boolean;
+  audioLabel?: string;
   onAudioToggle?: () => void;
   brandVariant?: string;
   presentation?: "canvas" | "list";
@@ -46,7 +50,7 @@ export const CellContent = memo(function CellContent({
     case "apps":
       return <FavoriteAppsCell />;
     case "visualizer":
-      return <AudioVisualizerCell analyser={audioAnalyser} isPlaying={soundEnabled} animate={presentation !== "list" || soundEnabled} onToggle={onAudioToggle} />;
+      return <AudioVisualizerCell analyser={audioAnalyser} isPlaying={soundEnabled} label={audioLabel} animate={presentation !== "list" || soundEnabled} onToggle={onAudioToggle} />;
     case "spacer":
       return <SpacerCell />;
     case "status":
@@ -57,6 +61,16 @@ export const CellContent = memo(function CellContent({
       return <ISSPositionCell />;
     case "quote":
       return <QuoteCell />;
+    case "section":
+      return <SectionCardCell item={item} />;
+    case "scratchBlock":
+      return <ScratchBlockCell item={item} onSelect={onProjectSelect} presentation={presentation} />;
+    case "creativeFocus":
+      return <CreativeFocusCell />;
+    case "journey":
+      return <JourneyCell />;
+    case "archiveStats":
+      return <ArchiveStatsCell />;
     case "brand":
       return <BrandCell variant={brandVariant ?? "all"} />;
     case "stat":
@@ -153,6 +167,7 @@ function ProjectCell({
           style={{ objectFit: "cover" }}
           draggable={false}
         />
+        {item.video && <span className="cell-project__video-badge" aria-label="ループ動画作品">▶ LOOP</span>}
         {presentation === "canvas" && <span className="cell-project__glare" aria-hidden="true" />}
         {presentation === "canvas" && overlay}
       </div>
@@ -210,39 +225,116 @@ export function ProjectLightbox({
     naturalHeight?: number;
   } | null>(null);
   const [viewport, setViewport] = useState<{ w: number; h: number }>(() =>
-    typeof window === "undefined" ? { w: 1280, h: 800 } : { w: window.innerWidth, h: window.innerHeight },
+    typeof window === "undefined"
+      ? { w: 1280, h: 800 }
+      : { w: window.innerWidth, h: Math.round(window.visualViewport?.height ?? window.innerHeight) },
   );
   const imageLoaded = imageState?.src === currentImage && imageState.status === "loaded";
   const imageFailed = imageState?.src === currentImage && imageState.status === "error";
   const blurDataURL = imageBlurPlaceholders[currentImage];
+  const knownDims = imageDimensions[currentImage];
+  const resolvedDims = imageLoaded && imageState?.naturalWidth && imageState?.naturalHeight
+    ? ([imageState.naturalWidth, imageState.naturalHeight] as const)
+    : knownDims;
 
   useEffect(() => {
     const handleResize = () => {
-      setViewport({ w: window.innerWidth, h: window.innerHeight });
+      setViewport({
+        w: window.innerWidth,
+        h: Math.round(window.visualViewport?.height ?? window.innerHeight),
+      });
     };
     window.addEventListener("resize", handleResize, { passive: true });
-    return () => window.removeEventListener("resize", handleResize);
+    window.visualViewport?.addEventListener("resize", handleResize, { passive: true });
+    return () => {
+      window.removeEventListener("resize", handleResize);
+      window.visualViewport?.removeEventListener("resize", handleResize);
+    };
   }, []);
 
   const artworkLayout = (() => {
-    if (!imageLoaded || !imageState?.naturalWidth || !imageState?.naturalHeight) {
-      return { style: undefined as CSSProperties | undefined, captionBelow: false, isNarrowOverlay: false };
+    const isMobile = viewport.w <= 767;
+    const hasThumbs = !imageOnly && galleryImages.length > 1;
+    const fallbackMode: LightboxLayoutMode = imageOnly ? "image-only" : isMobile ? "below" : "overlay";
+    if (!resolvedDims) {
+      return {
+        layoutMode: fallbackMode,
+        style: undefined as CSSProperties | undefined,
+        sidePanelStyle: undefined as CSSProperties | undefined,
+        isNarrowOverlay: false,
+        isSized: false,
+      };
     }
-    const nw = imageState.naturalWidth;
-    const nh = imageState.naturalHeight;
-    const isMobile = viewport.w <= 760;
-    const maxW = imageOnly ? viewport.w * 0.94 : Math.min(viewport.w * (isMobile ? 0.94 : 0.9), 1440);
-    const maxH = imageOnly ? viewport.h * 0.92 : Math.min(viewport.h * (isMobile ? 0.76 : 0.84), 920);
-    const fitScale = Math.min(maxW / nw, maxH / nh);
-    const scale = fitScale > 1 ? Math.min(fitScale, 2.4) : fitScale;
-    const renderW = Math.max(1, Math.round(nw * scale));
-    const renderH = Math.max(1, Math.round(nh * scale));
-    const captionBelow = renderW < 460 || renderH < 340;
-    const isNarrowOverlay = !captionBelow && renderW < 640;
+
+    const [nw, nh] = resolvedDims;
+    const aspect = nw / nh;
+    const isPortrait = aspect < 0.92;
+    const fit = (maxW: number, maxH: number) => {
+      const fitScale = Math.min(maxW / nw, maxH / nh);
+      const scale = fitScale > 1 ? Math.min(fitScale, 2.4) : fitScale;
+      return {
+        renderW: Math.max(1, Math.round(nw * scale)),
+        renderH: Math.max(1, Math.round(nh * scale)),
+      };
+    };
+
+    let layoutMode: LightboxLayoutMode;
+    let renderW: number;
+    let renderH: number;
+    let sidePanelStyle: CSSProperties | undefined;
+
+    if (imageOnly) {
+      layoutMode = "image-only";
+      const maxW = isMobile ? Math.max(200, viewport.w - 24) : viewport.w * 0.94;
+      const maxH = isMobile ? Math.max(200, viewport.h - 40) : viewport.h * 0.92;
+      ({ renderW, renderH } = fit(maxW, maxH));
+    } else if (!isMobile && isPortrait && viewport.w >= 860) {
+      layoutMode = "side";
+      const panelW = viewport.w >= 1100 ? 328 : 288;
+      const horizReserve = viewport.w >= 1100 ? 188 : 164;
+      const vertReserve = hasThumbs ? 204 : 144;
+      const maxW = Math.max(240, Math.min(viewport.w - horizReserve, 1280) - panelW);
+      const maxH = Math.max(280, Math.min(viewport.h - vertReserve, 840));
+      ({ renderW, renderH } = fit(maxW, maxH));
+      sidePanelStyle = {
+        width: `${renderW > 0 ? panelW : 320}px`,
+        height: `${renderH}px`,
+        maxHeight: `${renderH}px`,
+      };
+    } else if (isMobile) {
+      layoutMode = "below";
+      const maxW = Math.max(200, viewport.w - 24);
+      const maxH = isPortrait
+        ? Math.max(260, Math.min(viewport.h * 0.66, 600))
+        : Math.max(200, Math.min(viewport.h * 0.56, 500));
+      ({ renderW, renderH } = fit(maxW, maxH));
+    } else {
+      const horizReserve = 164;
+      const vertReserve = hasThumbs ? 204 : 144;
+      if (isPortrait) {
+        layoutMode = "below";
+        const maxW = Math.max(260, viewport.w - horizReserve);
+        const maxH = Math.max(260, Math.min(viewport.h * 0.62, 600));
+        ({ renderW, renderH } = fit(maxW, maxH));
+      } else {
+        const maxW = Math.max(280, Math.min(viewport.w - horizReserve, 1440));
+        const maxH = Math.max(260, Math.min(viewport.h - vertReserve, 920));
+        ({ renderW, renderH } = fit(maxW, maxH));
+        if (renderW < 460 || renderH < 340) {
+          layoutMode = "below";
+          ({ renderW, renderH } = fit(maxW, Math.max(200, Math.min(viewport.h - 260, 620))));
+        } else {
+          layoutMode = "overlay";
+        }
+      }
+    }
+
     return {
-      style: { width: `${renderW}px`, height: `${renderH}px` } as CSSProperties,
-      captionBelow,
-      isNarrowOverlay,
+      layoutMode,
+      style: { width: `${renderW}px`, aspectRatio: `${nw} / ${nh}` } as CSSProperties,
+      sidePanelStyle,
+      isNarrowOverlay: layoutMode === "overlay" && renderW < 640,
+      isSized: true,
     };
   })();
 
@@ -409,77 +501,106 @@ export function ProjectLightbox({
         <div className="project-lightbox__stage">
           <figure
             key={item.id}
-            className={`project-lightbox__frame${frameDirectionClass}${artworkLayout.captionBelow ? " is-caption-below" : ""}`}
+            className={`project-lightbox__frame${frameDirectionClass}${artworkLayout.layoutMode === "side" ? " is-side-panel" : ""}${artworkLayout.layoutMode === "below" ? " is-caption-below" : ""}`}
             style={navDirection === "initial" || isClosing ? originStyle : undefined}
             onClick={(event) => event.stopPropagation()}
           >
-            {/* Prominent expand / restore icon button anchored to the artwork top-right */}
-            <button
-              type="button"
-              className={`project-lightbox__expand-btn${imageOnly ? " is-active" : ""}`}
-              aria-label={imageOnly ? "詳細表示に戻す" : "画像のみを拡大表示"}
-              aria-pressed={imageOnly}
-              title={imageOnly ? "詳細表示に戻す (H)" : "画像のみ拡大 (H)"}
-              onClick={(event) => {
-                event.stopPropagation();
-                setImageOnly((prev) => !prev);
-              }}
-            >
-              {imageOnly ? (
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polyline points="4 14 10 14 10 20" />
-                  <polyline points="20 10 14 10 14 4" />
-                  <line x1="14" y1="10" x2="21" y2="3" />
-                  <line x1="3" y1="21" x2="10" y2="14" />
-                </svg>
+            <div className={`project-lightbox__media${currentImage.endsWith(".svg") ? " is-svg" : ""}`}>
+              {/* Prominent expand / restore icon button anchored to the artwork top-right */}
+              <button
+                type="button"
+                className={`project-lightbox__expand-btn${imageOnly ? " is-active" : ""}`}
+                aria-label={imageOnly ? "詳細表示に戻す" : "画像のみを拡大表示"}
+                aria-pressed={imageOnly}
+                title={imageOnly ? "詳細表示に戻す (H)" : "画像のみ拡大 (H)"}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setImageOnly((prev) => !prev);
+                }}
+              >
+                {imageOnly ? (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="4 14 10 14 10 20" />
+                    <polyline points="20 10 14 10 14 4" />
+                    <line x1="14" y1="10" x2="21" y2="3" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                ) : (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <polyline points="15 3 21 3 21 9" />
+                    <polyline points="9 21 3 21 3 15" />
+                    <line x1="21" y1="3" x2="14" y2="10" />
+                    <line x1="3" y1="21" x2="10" y2="14" />
+                  </svg>
+                )}
+              </button>
+              {imageFailed ? (
+                <div className="project-lightbox__error" role="status" aria-live="polite">
+                  画像を読み込めませんでした
+                </div>
+              ) : item.video && currentSlideIndex === 0 ? (
+                <video
+                  key={item.video}
+                  src={item.video}
+                  poster={currentImage}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  style={artworkLayout.style}
+                  className={`project-lightbox__artwork is-loaded${artworkLayout.isSized ? " is-sized" : ""}`}
+                  onClick={onClose}
+                  onLoadedMetadata={(event) => {
+                    const v = event.currentTarget;
+                    if (currentImageRef.current === currentImage) {
+                      setImageState({
+                        src: currentImage,
+                        status: "loaded",
+                        naturalWidth: v.videoWidth || undefined,
+                        naturalHeight: v.videoHeight || undefined,
+                      });
+                    }
+                  }}
+                  onError={() => {
+                    if (currentImageRef.current === currentImage) setImageState({ src: currentImage, status: "error" });
+                  }}
+                />
               ) : (
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polyline points="15 3 21 3 21 9" />
-                  <polyline points="9 21 3 21 3 15" />
-                  <line x1="21" y1="3" x2="14" y2="10" />
-                  <line x1="3" y1="21" x2="10" y2="14" />
-                </svg>
+                <Image
+                  key={currentImage}
+                  src={currentImage}
+                  alt={item.title}
+                  width={knownDims?.[0] ?? 1920}
+                  height={knownDims?.[1] ?? 1440}
+                  unoptimized
+                  placeholder={blurDataURL ? "blur" : "empty"}
+                  blurDataURL={blurDataURL}
+                  style={artworkLayout.style}
+                  className={`project-lightbox__artwork${artworkLayout.isSized ? " is-sized" : ""}${imageLoaded || blurDataURL ? " is-loaded" : ""}`}
+                  onClick={onClose}
+                  onLoad={(event) => {
+                    const img = event.currentTarget;
+                    if (currentImageRef.current === currentImage) {
+                      setImageState({
+                        src: currentImage,
+                        status: "loaded",
+                        naturalWidth: img.naturalWidth || undefined,
+                        naturalHeight: img.naturalHeight || undefined,
+                      });
+                    }
+                  }}
+                  onError={() => {
+                    if (currentImageRef.current === currentImage) setImageState({ src: currentImage, status: "error" });
+                  }}
+                />
               )}
-            </button>
-            {imageFailed ? (
-              <div className="project-lightbox__error" role="status" aria-live="polite">
-                画像を読み込めませんでした
-              </div>
-            ) : (
-              <Image
-                key={currentImage}
-                src={currentImage}
-                alt={item.title}
-                width={1920}
-                height={1440}
-                quality={90}
-                sizes="(max-width: 760px) 94vw, 92vw"
-                placeholder={blurDataURL ? "blur" : "empty"}
-                blurDataURL={blurDataURL}
-                style={artworkLayout.style}
-                className={`project-lightbox__artwork${imageLoaded || blurDataURL ? " is-loaded" : ""}`}
-                onClick={onClose}
-                onLoad={(event) => {
-                  const img = event.currentTarget;
-                  if (currentImageRef.current === currentImage) {
-                    setImageState({
-                      src: currentImage,
-                      status: "loaded",
-                      naturalWidth: img.naturalWidth || undefined,
-                      naturalHeight: img.naturalHeight || undefined,
-                    });
-                  }
-                }}
-                onError={() => {
-                  if (currentImageRef.current === currentImage) setImageState({ src: currentImage, status: "error" });
-                }}
-              />
-            )}
+            </div>
 
-            {/* Title & description overlaid inside the bottom of the artwork (or stacked below if image is very small/narrow) */}
+            {/* Title & description overlaid inside the bottom of the artwork (or side-by-side / stacked below) */}
             {!imageOnly && (
               <figcaption
-                className={`project-lightbox__overlay${isClosing ? " is-closing" : ""}${artworkLayout.captionBelow ? " is-below" : ""}${artworkLayout.isNarrowOverlay ? " is-narrow" : ""}`}
+                className={`project-lightbox__overlay${isClosing ? " is-closing" : ""}${artworkLayout.layoutMode === "side" ? " is-side" : ""}${artworkLayout.layoutMode === "below" ? " is-below" : ""}${artworkLayout.isNarrowOverlay ? " is-narrow" : ""}`}
+                style={artworkLayout.layoutMode === "side" ? artworkLayout.sidePanelStyle : undefined}
                 onClick={(event) => event.stopPropagation()}
               >
                 <div className="project-lightbox__overlay-main">
@@ -680,11 +801,13 @@ function FavoriteAppsCell() {
 function AudioVisualizerCell({
   analyser,
   isPlaying,
+  label,
   animate,
   onToggle,
 }: {
   analyser: AnalyserNode | null;
   isPlaying: boolean;
+  label?: string;
   animate: boolean;
   onToggle?: () => void;
 }) {
@@ -740,7 +863,7 @@ function AudioVisualizerCell({
         </g>
         <circle className="audio-visualizer__core" r="2" />
       </svg>
-      <span className="audio-visualizer__caption" aria-hidden="true">{isPlaying ? "AMBIENT · ON" : "CLICK TO PLAY"}</span>
+      <span className="audio-visualizer__caption" aria-hidden="true">{isPlaying ? (label ?? "GALLERY MIST") : "CLICK TO PLAY"}</span>
     </button>
   );
 }
@@ -982,5 +1105,166 @@ function StatCell({ number, label }: { number: string; label: string }) {
       <div className="stat-number">{number}</div>
       <div className="stat-label">{label}</div>
     </div>
+  );
+}
+
+/* ── Section Title Card ── */
+function SectionCardCell({ item }: { item: SectionCardItem }) {
+  return (
+    <div className="cell-info cell-section">
+      <span className="cell-eyebrow">{item.eyebrow}</span>
+      <h2>{item.title}</h2>
+      <p>{item.description}</p>
+      {item.count && (
+        <div className="cell-section__footer">
+          <span className="cell-section__rule" aria-hidden="true" />
+          <span className="cell-section__count">{item.count}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── Creative Focus (Profile) ── */
+function CreativeFocusCell() {
+  const pillars = [
+    { label: "3D / Blender", detail: "モデリング・質感・ループ映像" },
+    { label: "Web Apps", detail: "学習ツール・シミュレータ開発" },
+    { label: "Scratch", detail: "物理・アクションゲーム制作" },
+    { label: "Photo", detail: "光と季節を切り取るスナップ" },
+  ];
+
+  return (
+    <div className="cell-info cell-focus">
+      <span className="cell-eyebrow">06 / FOCUS</span>
+      <h2>What I Make</h2>
+      <ul className="focus-list">
+        {pillars.map((pillar) => (
+          <li key={pillar.label} className="focus-row">
+            <span className="focus-row__label">{pillar.label}</span>
+            <span className="focus-row__detail">{pillar.detail}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/* ── Journey (Profile) ── */
+function JourneyCell() {
+  const milestones = [
+    { phase: "01", title: "Scratch", detail: "ゲーム制作を開始（代表作は18万再生超）" },
+    { phase: "02", title: "Blender", detail: "3DCG・映像表現をYouTubeで発信" },
+    { phase: "03", title: "Python", detail: "AtCoderでアルゴリズムと基礎力を習得" },
+    { phase: "04", title: "AI × Web", detail: "LogiGridなど実用Webアプリを継続制作" },
+  ];
+
+  return (
+    <div className="cell-info cell-journey">
+      <span className="cell-eyebrow">07 / TIMELINE</span>
+      <h2>Journey</h2>
+      <ol className="journey-list">
+        {milestones.map((step) => (
+          <li key={step.phase} className="journey-row">
+            <span className="journey-row__dot" aria-hidden="true" />
+            <div className="journey-row__body">
+              <strong>{step.title}</strong>
+              <span>{step.detail}</span>
+            </div>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/* ── Archive Stats (Profile) ── */
+function ArchiveStatsCell() {
+  const counts = {
+    blender: projects.filter((p) => p.category === "3D" || p.tags.some((t) => t.label === "Blender")).length,
+    scratch: projects.filter((p) => p.category === "Scratch").length,
+    photo: projects.filter((p) => p.category === "Photography").length,
+    web: projects.filter((p) => p.category === "Web").length,
+  };
+  const metrics = [
+    { label: "3D / BLENDER", value: String(counts.blender).padStart(2, "0") },
+    { label: "SCRATCH", value: String(counts.scratch).padStart(2, "0") },
+    { label: "PHOTO", value: String(counts.photo).padStart(2, "0") },
+    { label: "WEB APPS", value: String(counts.web).padStart(2, "0") },
+  ];
+
+  return (
+    <div className="cell-info cell-archive">
+      <span className="cell-eyebrow">08 / ARCHIVE</span>
+      <h2>Works</h2>
+      <div className="archive-grid">
+        {metrics.map((metric) => (
+          <div key={metric.label} className="archive-metric">
+            <strong className="archive-metric__value">{metric.value}</strong>
+            <span className="archive-metric__label">{metric.label}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ── Scratch Block Script Card ── */
+function ScratchBlockCell({
+  item,
+  onSelect,
+  presentation,
+}: {
+  item: ScratchBlockItem;
+  onSelect: (project: ProjectItem, trigger: HTMLButtonElement) => void;
+  presentation: "canvas" | "list";
+}) {
+  const handleSelect = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const previewProject: ProjectItem = {
+      type: "project",
+      id: item.id,
+      title: item.title,
+      description: item.description,
+      image: item.src,
+      tags: [
+        { label: "Scratch", color: "orange" },
+        { label: item.badge, color: "cyan" },
+      ],
+      category: "Scratch Script",
+      link: "#",
+    };
+    onSelect(previewProject, event.currentTarget);
+  };
+
+  return (
+    <button
+      type="button"
+      className={`cell-scratch-block cell-scratch-block--${item.accent}${presentation === "list" ? " cell-scratch-block--list" : ""}`}
+      aria-label={`${item.title}: ${item.description}（拡大表示）`}
+      onClick={handleSelect}
+    >
+      <div className="cell-scratch-block__header">
+        <span className="cell-scratch-block__badge">
+          <span className="cell-scratch-block__badge-dot" aria-hidden="true" />
+          <span>{item.badge}</span>
+        </span>
+        <span className="cell-scratch-block__zoom">ZOOM ↗</span>
+      </div>
+      <div className="cell-scratch-block__stage">
+        <Image
+          src={item.src}
+          alt={item.title}
+          width={item.width}
+          height={item.height}
+          unoptimized
+          loading="lazy"
+          draggable={false}
+        />
+      </div>
+      <div className="cell-scratch-block__footer">
+        <h3>{item.title}</h3>
+        <p>{item.description}</p>
+      </div>
+    </button>
   );
 }
