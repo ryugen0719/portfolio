@@ -67,7 +67,6 @@ export type InfoItem = {
     | "skills"
     | "apps"
     | "visualizer"
-    | "status"
     | "quote"
     | "brand"
     | "empty"
@@ -75,7 +74,12 @@ export type InfoItem = {
     | "iss"
     | "creativeFocus"
     | "journey"
-    | "archiveStats";
+    | "archiveStats"
+    | "deepSpace"
+    | "solarWeather"
+    | "skyLight"
+    | "lifeMatrix"
+    | "synthSeq";
 };
 
 export type ScratchBlockItem = {
@@ -88,6 +92,7 @@ export type ScratchBlockItem = {
   width: number;
   height: number;
   accent: "coral" | "gold" | "blue" | "emerald" | "violet";
+  size?: "script" | "mini";
 };
 
 export type GridItem = ProjectItem | SocialLinkItem | StatItem | SectionCardItem | SpacerItem | InfoItem | ScratchBlockItem;

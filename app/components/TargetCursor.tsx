@@ -315,8 +315,6 @@ const TargetCursor = ({
       if (event.pointerType && event.pointerType !== 'mouse') return;
       pointer.x = event.clientX;
       pointer.y = event.clientY;
-      document.documentElement.style.setProperty('--darkroom-x', `${pointer.x}px`);
-      document.documentElement.style.setProperty('--darkroom-y', `${pointer.y}px`);
       const eventTarget = event.target as Element | null;
       const inside = insideScope(pointer.x, pointer.y, eventTarget);
       if (inside !== pointer.inside) {

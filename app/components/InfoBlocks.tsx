@@ -1,10 +1,11 @@
 "use client";
 
 import Image from "next/image";
-import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { GridItem, ProjectItem, ScratchBlockItem, SectionCardItem, SocialLinkItem } from "../types";
 import { favoriteApps, pcSpecs, projects, skills } from "../data";
 import { imageBlurPlaceholders, imageDimensions } from "../image-placeholders";
+import type { AmbientPresetId } from "../ambient-audio";
 
 type LightboxLayoutMode = "image-only" | "side" | "below" | "overlay";
 
@@ -20,9 +21,10 @@ export const CellContent = memo(function CellContent({
   audioLabel,
   onAudioToggle,
   brandVariant,
+  onBrandLogoClick,
+  auroraEnabled,
+  onAuroraToggle,
   presentation = "canvas",
-  spotlightOn = false,
-  onSpotlightToggle,
 }: {
   item: GridItem;
   imageSizes: string;
@@ -31,10 +33,13 @@ export const CellContent = memo(function CellContent({
   soundEnabled: boolean;
   audioLabel?: string;
   onAudioToggle?: () => void;
+  ambientPreset?: AmbientPresetId;
+  onAmbientPresetSelect?: (presetId: AmbientPresetId) => void;
   brandVariant?: string;
+  onBrandLogoClick?: () => void;
+  auroraEnabled?: boolean;
+  onAuroraToggle?: () => void;
   presentation?: "canvas" | "list";
-  spotlightOn?: boolean;
-  onSpotlightToggle?: () => void;
 }) {
   switch (item.type) {
     case "project":
@@ -53,8 +58,6 @@ export const CellContent = memo(function CellContent({
       return <AudioVisualizerCell analyser={audioAnalyser} isPlaying={soundEnabled} label={audioLabel} animate={presentation !== "list" || soundEnabled} onToggle={onAudioToggle} />;
     case "spacer":
       return <SpacerCell />;
-    case "status":
-      return <StatusCell isOn={spotlightOn} onToggle={onSpotlightToggle} presentation={presentation} />;
     case "countdown":
       return <CountdownCell />;
     case "iss":
@@ -64,15 +67,25 @@ export const CellContent = memo(function CellContent({
     case "section":
       return <SectionCardCell item={item} />;
     case "scratchBlock":
-      return <ScratchBlockCell item={item} onSelect={onProjectSelect} presentation={presentation} />;
+      return <ScratchBlockCell item={item} />;
     case "creativeFocus":
       return <CreativeFocusCell />;
     case "journey":
       return <JourneyCell />;
     case "archiveStats":
       return <ArchiveStatsCell />;
+    case "deepSpace":
+      return <DeepSpaceCell />;
+    case "solarWeather":
+      return <SolarWeatherCell auroraEnabled={Boolean(auroraEnabled)} onAuroraToggle={onAuroraToggle} />;
+    case "skyLight":
+      return <SkyLightCell />;
+    case "lifeMatrix":
+      return <LifeMatrixCell />;
+    case "synthSeq":
+      return <SynthSeqCell />;
     case "brand":
-      return <BrandCell variant={brandVariant ?? "all"} />;
+      return <BrandCell variant={brandVariant ?? "all"} onLogoClick={onBrandLogoClick} />;
     case "stat":
       return <StatCell number={item.number} label={item.label} />;
     default:
@@ -873,95 +886,211 @@ function SpacerCell() {
   return <div className="spacer-card" aria-hidden="true" />;
 }
 
-/* ── Status ── */
-function StatusCell({
-  isOn,
-  onToggle,
-  presentation,
-}: {
-  isOn: boolean;
-  onToggle?: () => void;
-  presentation: "canvas" | "list";
-}) {
-  if (presentation === "list") return null;
+interface IssPosition {
+  latitude: number;
+  longitude: number;
+  altitude?: number;
+  velocity?: number;
+  timestamp: number;
+  stale?: boolean;
+}
 
-  return (
-    <button
-      type="button"
-      className={`cell-info cell-status cell-switch${isOn ? " is-on" : ""}`}
-      aria-pressed={isOn}
-      aria-label={isOn ? "ライトを消す" : "ライトを点ける"}
-      onClick={onToggle}
-    >
-      <span className="cell-switch__heading">
-        <span>DARKROOM / 01</span>
-        <span className="cell-switch__state"><i aria-hidden="true" />{isOn ? "ON" : "OFF"}</span>
-      </span>
-      <span className="cell-switch__plate" aria-hidden="true">
-        <span className="cell-switch__screw cell-switch__screw--top" />
-        <span className="cell-switch__screw cell-switch__screw--bottom" />
-        <span className={`cell-switch__rocker${isOn ? " is-on" : ""}`}>
-          <span className="cell-switch__rocker-mark">I</span>
-          <span className="cell-switch__rocker-indicator" />
-          <span className="cell-switch__rocker-mark">O</span>
-        </span>
-      </span>
-      <span className="cell-switch__label">{isOn ? "LIGHT ON" : "LIGHT OFF"}</span>
-      <span className="cell-switch__hint">{isOn ? "PRESS TO RESTORE · ESC" : "PRESS TO EXPLORE"}</span>
-    </button>
-  );
+interface IssStoreState {
+  position: IssPosition | null;
+  status: "loading" | "live" | "stale" | "offline";
+}
+
+const ISS_STORAGE_KEY = "portfolio-iss-pos-v1";
+const ISS_STORAGE_MAX_AGE_MS = 15 * 60_000;
+const ISS_POLL_INTERVAL_MS = 15_000;
+const ISS_ERROR_BACKOFF_MS = 25_000;
+const ISS_SERVER_SNAPSHOT: IssStoreState = { position: null, status: "loading" };
+
+let issState: IssStoreState = ISS_SERVER_SNAPSHOT;
+let issHydrated = false;
+let issTimer = 0;
+let issInflight = false;
+let issVisibilityBound = false;
+const issListeners = new Set<() => void>();
+
+function isValidIssPosition(data: unknown): data is IssPosition {
+  if (!data || typeof data !== "object") return false;
+  const candidate = data as Record<string, unknown>;
+  const { latitude, longitude, altitude, velocity, timestamp } = candidate;
+  if (
+    typeof latitude !== "number" || !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+    typeof longitude !== "number" || !Number.isFinite(longitude) || longitude < -180 || longitude > 180 ||
+    typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0
+  ) {
+    return false;
+  }
+  if (altitude !== undefined && (typeof altitude !== "number" || !Number.isFinite(altitude) || altitude <= 0)) {
+    return false;
+  }
+  if (velocity !== undefined && (typeof velocity !== "number" || !Number.isFinite(velocity) || velocity <= 0)) {
+    return false;
+  }
+  return true;
+}
+
+function emitIssChange() {
+  for (const listener of issListeners) {
+    listener();
+  }
+}
+
+function hydrateIssFromStorage() {
+  if (issHydrated || typeof window === "undefined") return;
+  issHydrated = true;
+  try {
+    const raw = window.sessionStorage.getItem(ISS_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { savedAt?: unknown; position?: unknown };
+    if (
+      typeof parsed.savedAt === "number" &&
+      Date.now() - parsed.savedAt <= ISS_STORAGE_MAX_AGE_MS &&
+      isValidIssPosition(parsed.position)
+    ) {
+      issState = { position: parsed.position, status: "stale" };
+    }
+  } catch {
+    // Ignore unavailable or malformed sessionStorage.
+  }
+}
+
+function scheduleIssPoll(delayMs: number) {
+  if (typeof window === "undefined" || issListeners.size === 0 || document.hidden) return;
+  window.clearTimeout(issTimer);
+  issTimer = window.setTimeout(() => {
+    void refreshIssPosition();
+  }, delayMs);
+}
+
+async function refreshIssPosition() {
+  if (typeof window === "undefined" || issListeners.size === 0) return;
+  if (document.hidden || issInflight) return;
+
+  issInflight = true;
+  window.clearTimeout(issTimer);
+
+  try {
+    const response = await fetch("/api/iss", { cache: "no-store" });
+    if (!response.ok) throw new Error("ISS position unavailable");
+    const data: unknown = await response.json();
+    if (!isValidIssPosition(data)) {
+      throw new Error("Invalid ISS position");
+    }
+
+    issState = {
+      position: data,
+      status: data.stale ? "stale" : "live",
+    };
+
+    try {
+      window.sessionStorage.setItem(
+        ISS_STORAGE_KEY,
+        JSON.stringify({
+          savedAt: Date.now(),
+          position: {
+            latitude: data.latitude,
+            longitude: data.longitude,
+            ...(data.altitude !== undefined ? { altitude: data.altitude } : {}),
+            ...(data.velocity !== undefined ? { velocity: data.velocity } : {}),
+            timestamp: data.timestamp,
+          },
+        }),
+      );
+    } catch {
+      // Ignore storage quota errors.
+    }
+
+    emitIssChange();
+    scheduleIssPoll(ISS_POLL_INTERVAL_MS);
+  } catch {
+    const nextStatus = issState.position ? "stale" : "offline";
+    if (issState.status !== nextStatus) {
+      issState = { position: issState.position, status: nextStatus };
+      emitIssChange();
+    }
+    scheduleIssPoll(ISS_ERROR_BACKOFF_MS);
+  } finally {
+    issInflight = false;
+  }
+}
+
+function handleIssVisibilityChange() {
+  if (typeof document === "undefined") return;
+  if (document.hidden) {
+    window.clearTimeout(issTimer);
+  } else if (issListeners.size > 0) {
+    void refreshIssPosition();
+  }
+}
+
+function subscribeIss(listener: () => void) {
+  hydrateIssFromStorage();
+  const isFirst = issListeners.size === 0;
+  issListeners.add(listener);
+
+  if (typeof document !== "undefined" && !issVisibilityBound) {
+    document.addEventListener("visibilitychange", handleIssVisibilityChange);
+    issVisibilityBound = true;
+  }
+
+  if (isFirst) {
+    void refreshIssPosition();
+  }
+
+  return () => {
+    issListeners.delete(listener);
+    if (issListeners.size === 0) {
+      window.clearTimeout(issTimer);
+      if (typeof document !== "undefined" && issVisibilityBound) {
+        document.removeEventListener("visibilitychange", handleIssVisibilityChange);
+        issVisibilityBound = false;
+      }
+    }
+  };
+}
+
+function getIssSnapshot(): IssStoreState {
+  return issState;
+}
+
+function getIssServerSnapshot(): IssStoreState {
+  return ISS_SERVER_SNAPSHOT;
 }
 
 function ISSPositionCell() {
-  const [iss, setIss] = useState<{
-    position: { latitude: number; longitude: number; altitude: number; velocity: number; timestamp: number } | null;
-    status: "loading" | "live" | "offline";
-  }>({ position: null, status: "loading" });
-
-  useEffect(() => {
-    let active = true;
-    let timer = 0;
-
-    const refreshPosition = async () => {
-      try {
-        const response = await fetch("/api/iss", { cache: "no-store" });
-        if (!response.ok) throw new Error("ISS position unavailable");
-        const data: { latitude: number; longitude: number; altitude: number; velocity: number; timestamp: number } = await response.json();
-        if (
-          !Number.isFinite(data.latitude) || data.latitude < -90 || data.latitude > 90 ||
-          !Number.isFinite(data.longitude) || data.longitude < -180 || data.longitude > 180 ||
-          !Number.isFinite(data.altitude) || data.altitude <= 0 ||
-          !Number.isFinite(data.velocity) || data.velocity <= 0 ||
-          !Number.isFinite(data.timestamp) || data.timestamp <= 0
-        ) {
-          throw new Error("Invalid ISS position");
-        }
-        if (active) setIss({ position: data, status: "live" });
-      } catch {
-        if (active) setIss((current) => ({ ...current, status: "offline" }));
-      } finally {
-        if (active) timer = window.setTimeout(refreshPosition, 5000);
-      }
-    };
-
-    void refreshPosition();
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, []);
+  const iss = useSyncExternalStore(subscribeIss, getIssSnapshot, getIssServerSnapshot);
 
   const latitude = iss.position?.latitude;
   const longitude = iss.position?.longitude;
   const formatCoordinate = (value: number | undefined, positive: string, negative: string) =>
     value === undefined ? "—" : `${Math.abs(value).toFixed(2)}° ${value >= 0 ? positive : negative}`;
 
+  const stateClassName =
+    iss.status === "live"
+      ? "cell-iss__state is-live"
+      : iss.status === "stale"
+        ? "cell-iss__state is-stale"
+        : "cell-iss__state";
+
+  const stateLabel =
+    iss.status === "live"
+      ? "LIVE"
+      : iss.status === "stale"
+        ? "CACHED"
+        : iss.status === "loading"
+          ? "SEARCHING"
+          : "NO SIGNAL";
+
   return (
     <section className="cell-info cell-iss" aria-label="International Space Station position">
       <div className="cell-iss__eyebrow">
         <span>ISS / LIVE POSITION</span>
-        <span className={`cell-iss__state${iss.status === "live" ? " is-live" : ""}`}>
-          <i aria-hidden="true" />{iss.status === "live" ? "LIVE" : iss.status === "loading" ? "SEARCHING" : "NO SIGNAL"}
+        <span className={stateClassName}>
+          <i aria-hidden="true" />{stateLabel}
         </span>
       </div>
       <div className="cell-iss__map" role="img" aria-label="緯度と経度に基づくISSのおおよその位置">
@@ -980,7 +1109,7 @@ function ISSPositionCell() {
         <span><small>LAT</small>{formatCoordinate(latitude, "N", "S")}</span>
         <span><small>LON</small>{formatCoordinate(longitude, "E", "W")}</span>
       </div>
-      {iss.position && (
+      {iss.position?.altitude !== undefined && iss.position?.velocity !== undefined && (
         <div className="cell-iss__telemetry">
           <span><small>ALTITUDE</small>{iss.position.altitude.toFixed(1)} km</span>
           <span><small>VELOCITY</small>{Math.round(iss.position.velocity).toLocaleString("en-US")} km/h</span>
@@ -989,10 +1118,10 @@ function ISSPositionCell() {
       <div className="cell-iss__footnote">
         {iss.position ? (
           <time dateTime={new Date(iss.position.timestamp * 1000).toISOString()}>
-            UPDATED {new Date(iss.position.timestamp * 1000).toISOString().slice(11, 19)} UTC · 5 SEC
+            UPDATED {new Date(iss.position.timestamp * 1000).toISOString().slice(11, 19)} UTC · 15 SEC
           </time>
         ) : (
-          "EARTH ORBIT · REFRESHES EVERY 5 SEC"
+          "EARTH ORBIT · REFRESHES EVERY 15 SEC"
         )}
       </div>
     </section>
@@ -1083,16 +1212,45 @@ function QuoteCell() {
 }
 
 /* ── Brand ── */
-function BrandCell({ variant }: { variant: string }) {
+const BRAND_COPY: Record<string, { index: string; eyebrow: string; discipline: string }> = {
+  all: { index: "00", eyebrow: "PORTFOLIO ARCHIVE", discipline: "3DCG · PHOTO · CODE" },
+  blender: { index: "01", eyebrow: "3D & LIGHTING", discipline: "BLENDER · SHADERS · SCENES" },
+  photography: { index: "02", eyebrow: "PHOTOGRAPHY", discipline: "LANDSCAPE · BOTANICAL · LIGHT" },
+  scratch: { index: "03", eyebrow: "INTERACTIVE PLAY", discipline: "SCRATCH · LOGIC · SYSTEMS" },
+  links: { index: "04", eyebrow: "WEB & CHANNELS", discipline: "TOOLS · SOCIAL · DIRECTORY" },
+  profile: { index: "05", eyebrow: "ABOUT & TELEMETRY", discipline: "PROFILE · SPECS · LIVE" },
+};
+
+function BrandCell({ variant, onLogoClick }: { variant: string; onLogoClick?: () => void }) {
+  const copy = BRAND_COPY[variant] ?? BRAND_COPY.all;
+
   return (
     <div className={`brand-cell brand-cell--${variant}`}>
-      <div className="brand-cell__logo">
-        <Image src="/Logo.jpg" alt="Ryugen Logo" width={150} height={150} sizes="150px" style={{ objectFit: "cover" }} draggable={false} />
-      </div>
+      <button type="button" className="brand-cell__logo" aria-label="Ryugen Logo" onClick={onLogoClick}>
+        <Image
+          src="/Logo.jpg"
+          alt="Ryugen Logo"
+          width={160}
+          height={160}
+          sizes="140px"
+          priority
+          draggable={false}
+        />
+      </button>
+      <span className="brand-cell__divider" aria-hidden="true" />
       <div className="brand-cell__copy">
-        <span className="cell-eyebrow">DESIGN / CODE / IMAGE</span>
+        <div className="brand-cell__meta">
+          <span className="brand-cell__dot" aria-hidden="true" />
+          <span className="brand-cell__index">{copy.index}</span>
+          <span className="brand-cell__sep" aria-hidden="true">/</span>
+          <span className="cell-eyebrow">{copy.eyebrow}</span>
+        </div>
         <h1>RYUGEN</h1>
-        <p>Creative Developer</p>
+        <span className="brand-cell__rule" aria-hidden="true" />
+        <div className="brand-cell__sub">
+          <span className="brand-cell__role">Creative Developer</span>
+          <span className="brand-cell__discipline">{copy.discipline}</span>
+        </div>
       </div>
     </div>
   );
@@ -1209,62 +1367,868 @@ function ArchiveStatsCell() {
   );
 }
 
-/* ── Scratch Block Script Card ── */
-function ScratchBlockCell({
-  item,
-  onSelect,
-  presentation,
+/* ── Scratch Block Background Object ── */
+function ScratchBlockCell({ item }: { item: ScratchBlockItem }) {
+  return (
+    <div
+      className={`scratch-bg-object scratch-bg-object--${item.id}${item.size === "mini" ? " scratch-bg-object--mini" : ""}`}
+      aria-hidden="true"
+    >
+      <Image
+        src={item.src}
+        alt=""
+        width={item.width}
+        height={item.height}
+        unoptimized
+        loading="lazy"
+        draggable={false}
+      />
+    </div>
+  );
+}
+
+const SCRATCH_BG_BLOCKS = [
+  { id: "start", src: "/works/scratch/blocks/new-game-init.svg", width: 394, height: 350 },
+  { id: "longjump", src: "/works/scratch/blocks/long-jump.svg", width: 352, height: 522 },
+  { id: "controls", src: "/works/scratch/blocks/arrow-controls.svg", width: 477, height: 942 },
+  { id: "clone", src: "/works/scratch/blocks/random-clone.svg", width: 606, height: 958 },
+  { id: "math", src: "/works/scratch/blocks/prime-check.svg", width: 684, height: 866 },
+  { id: "miniMove", src: "/works/scratch/blocks/block-goto-xy.svg", width: 210, height: 68 },
+  { id: "miniRandom", src: "/works/scratch/blocks/block-pick-random.svg", width: 239, height: 52 },
+  { id: "miniKey", src: "/works/scratch/blocks/block-key-pressed.svg", width: 281, height: 52 },
+] as const;
+
+export function ScratchBackgroundObjects() {
+  return (
+    <div className="scratch-mobile-bg" aria-hidden="true">
+      {SCRATCH_BG_BLOCKS.map((block) => (
+        <div key={block.id} className={`scratch-mobile-bg__item scratch-mobile-bg__item--${block.id}`}>
+          <Image
+            src={block.src}
+            alt=""
+            width={block.width}
+            height={block.height}
+            unoptimized
+            loading="lazy"
+            draggable={false}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ════════════════════════════════════════════
+   Playful Instrument Cards (Live APIs + Toys)
+   ════════════════════════════════════════════ */
+
+interface DsnLinkItem {
+  station: string;
+  dish: string;
+  targetCode: string;
+  targetName: string;
+  rtltSec: number;
+  distanceKm: number;
+  band: string | null;
+  dataRateBps: number | null;
+}
+
+interface PlayfulFeedData {
+  dsn: {
+    updatedAt: number;
+    links: DsnLinkItem[];
+    stale?: boolean;
+  } | null;
+  solar: {
+    updatedAt: number;
+    kpIndex: number;
+    kpHistory: number[];
+    windSpeedKms: number;
+    densityPcm3: number | null;
+    level: "QUIET" | "UNSETTLED" | "ACTIVE" | "STORM";
+    stale?: boolean;
+  } | null;
+  sky: {
+    updatedAt: number;
+    tempC: number;
+    cloudCoverPct: number;
+    windKmh: number;
+    weatherLabel: string;
+    sunriseIso: string;
+    sunsetIso: string;
+    nextSunriseIso: string;
+    stale?: boolean;
+  } | null;
+}
+
+interface PlayfulFeedStoreState {
+  data: PlayfulFeedData | null;
+  status: "loading" | "live" | "offline";
+}
+
+const PLAYFUL_STORAGE_KEY = "portfolio-playful-v1";
+const PLAYFUL_POLL_MS = 5 * 60_000;
+const PLAYFUL_RETRY_MS = 15_000;
+const PLAYFUL_SERVER_SNAPSHOT: PlayfulFeedStoreState = { data: null, status: "loading" };
+
+let playfulState: PlayfulFeedStoreState = PLAYFUL_SERVER_SNAPSHOT;
+let playfulHydrated = false;
+let playfulTimer = 0;
+let playfulInflight = false;
+let playfulVisibilityBound = false;
+const playfulListeners = new Set<() => void>();
+
+function emitPlayfulChange() {
+  for (const listener of playfulListeners) {
+    listener();
+  }
+}
+
+function hydratePlayfulFromStorage() {
+  if (playfulHydrated || typeof window === "undefined") return;
+  playfulHydrated = true;
+  try {
+    const raw = window.sessionStorage.getItem(PLAYFUL_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { savedAt?: unknown; data?: PlayfulFeedData };
+    if (typeof parsed.savedAt === "number" && Date.now() - parsed.savedAt <= 60 * 60_000 && parsed.data) {
+      playfulState = { data: parsed.data, status: "live" };
+    }
+  } catch {
+    // Ignore malformed sessionStorage.
+  }
+}
+
+function schedulePlayfulPoll(delayMs: number) {
+  if (typeof window === "undefined" || playfulListeners.size === 0 || document.hidden) return;
+  window.clearTimeout(playfulTimer);
+  playfulTimer = window.setTimeout(() => {
+    void refreshPlayfulFeed();
+  }, delayMs);
+}
+
+async function refreshPlayfulFeed() {
+  if (typeof window === "undefined" || playfulListeners.size === 0) return;
+  if (document.hidden || playfulInflight) return;
+
+  playfulInflight = true;
+  window.clearTimeout(playfulTimer);
+
+  try {
+    const res = await fetch("/api/playful", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload: PlayfulFeedData = await res.json();
+    playfulState = { data: payload, status: "live" };
+    try {
+      window.sessionStorage.setItem(
+        PLAYFUL_STORAGE_KEY,
+        JSON.stringify({ savedAt: Date.now(), data: payload }),
+      );
+    } catch {
+      // Ignore quota errors.
+    }
+    emitPlayfulChange();
+    schedulePlayfulPoll(PLAYFUL_POLL_MS);
+  } catch {
+    if (!playfulState.data && playfulState.status !== "offline") {
+      playfulState = { data: null, status: "offline" };
+      emitPlayfulChange();
+    }
+    schedulePlayfulPoll(PLAYFUL_RETRY_MS);
+  } finally {
+    playfulInflight = false;
+  }
+}
+
+function handlePlayfulVisibilityChange() {
+  if (typeof document === "undefined") return;
+  if (document.hidden) {
+    window.clearTimeout(playfulTimer);
+  } else if (playfulListeners.size > 0) {
+    void refreshPlayfulFeed();
+  }
+}
+
+function subscribePlayful(listener: () => void) {
+  hydratePlayfulFromStorage();
+  const isFirst = playfulListeners.size === 0;
+  playfulListeners.add(listener);
+
+  if (typeof document !== "undefined" && !playfulVisibilityBound) {
+    document.addEventListener("visibilitychange", handlePlayfulVisibilityChange);
+    playfulVisibilityBound = true;
+  }
+
+  if (isFirst) {
+    void refreshPlayfulFeed();
+  }
+
+  return () => {
+    playfulListeners.delete(listener);
+    if (playfulListeners.size === 0) {
+      window.clearTimeout(playfulTimer);
+      if (typeof document !== "undefined" && playfulVisibilityBound) {
+        document.removeEventListener("visibilitychange", handlePlayfulVisibilityChange);
+        playfulVisibilityBound = false;
+      }
+    }
+  };
+}
+
+function getPlayfulSnapshot(): PlayfulFeedStoreState {
+  return playfulState;
+}
+
+function getPlayfulServerSnapshot(): PlayfulFeedStoreState {
+  return PLAYFUL_SERVER_SNAPSHOT;
+}
+
+/* ── 1. NASA Deep Space Network Live Monitor ── */
+function formatSpaceDistanceKm(km: number): string {
+  if (km >= 1_000_000_000) return `${(km / 1_000_000_000).toFixed(2)}B km`;
+  if (km >= 1_000_000) return `${(km / 1_000_000).toFixed(1)}M km`;
+  if (km >= 1_000) return `${Math.round(km / 1_000).toLocaleString("en-US")}K km`;
+  return `${Math.round(km).toLocaleString("en-US")} km`;
+}
+
+function formatRtlt(seconds: number): string {
+  if (seconds >= 3600) {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.round((seconds % 3600) / 60);
+    return `${h}h ${String(m).padStart(2, "0")}m`;
+  }
+  if (seconds >= 60) {
+    const m = Math.floor(seconds / 60);
+    const s = Math.round(seconds % 60);
+    return `${m}m ${String(s).padStart(2, "0")}s`;
+  }
+  return `${seconds.toFixed(1)}s`;
+}
+
+function formatDataRate(bps: number | null): string {
+  if (bps === null || !Number.isFinite(bps) || bps <= 0) return "CARRIER";
+  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(1)} Mbps`;
+  if (bps >= 1_000) return `${(bps / 1_000).toFixed(1)} kbps`;
+  return `${Math.round(bps)} bps`;
+}
+
+function DeepSpaceCell() {
+  const feed = useSyncExternalStore(subscribePlayful, getPlayfulSnapshot, getPlayfulServerSnapshot);
+  const [linkIndex, setLinkIndex] = useState(0);
+
+  const links = feed.data?.dsn?.links ?? [];
+  const activeIndex = links.length > 0 ? linkIndex % links.length : 0;
+  const activeLink = links[activeIndex] ?? null;
+
+  return (
+    <section className="cell-info cell-dsn" aria-label="NASA Deep Space Network live antenna feed">
+      <div className="cell-play__head">
+        <span className="cell-eyebrow">NASA DSN / LIVE</span>
+        <div className="cell-play__actions">
+          {links.length > 0 && (
+            <span className="cell-dsn__count">
+              {String(activeIndex + 1).padStart(2, "0")}/{String(links.length).padStart(2, "0")}
+            </span>
+          )}
+          <button
+            type="button"
+            className="cell-mini-btn"
+            disabled={links.length <= 1}
+            onClick={() => setLinkIndex((prev) => prev + 1)}
+            aria-label="別の深宇宙アンテナへ切替"
+          >
+            NEXT
+          </button>
+        </div>
+      </div>
+
+      <div className="cell-dsn__target">
+        <div className="cell-dsn__station">
+          <span className={`cell-dsn__dot${activeLink ? " is-active" : ""}`} aria-hidden="true" />
+          <span>{activeLink ? `${activeLink.station.toUpperCase()} · ${activeLink.dish}` : "SCANNING DISHES..."}</span>
+        </div>
+        <h3 className="cell-dsn__name">
+          {activeLink ? activeLink.targetName : feed.status === "offline" ? "SIGNAL UNAVAILABLE" : "ACQUIRING TELEMETRY"}
+        </h3>
+      </div>
+
+      <svg className="cell-dsn__beam" viewBox="0 0 220 28" aria-hidden="true">
+        <line x1="12" y1="14" x2="208" y2="14" className="cell-dsn__line" />
+        <circle cx="12" cy="14" r="3" className="cell-dsn__earth-node" />
+        <circle cx="208" cy="14" r="3" className="cell-dsn__probe-node" />
+        {activeLink && <circle cx="110" cy="14" r="2.2" className="cell-dsn__pulse-node" />}
+      </svg>
+
+      <div className="cell-dsn__metrics">
+        <span>
+          <small>DISTANCE</small>
+          {activeLink ? formatSpaceDistanceKm(activeLink.distanceKm) : "—"}
+        </span>
+        <span>
+          <small>LIGHT TIME</small>
+          {activeLink ? formatRtlt(activeLink.rtltSec) : "—"}
+        </span>
+        <span>
+          <small>{activeLink?.band ? `${activeLink.band}-BAND` : "DOWNLINK"}</small>
+          {activeLink ? formatDataRate(activeLink.dataRateBps) : "—"}
+        </span>
+      </div>
+    </section>
+  );
+}
+
+/* ── 2. NOAA Space Weather & Aurora Monitor ── */
+function SolarWeatherCell({
+  auroraEnabled,
+  onAuroraToggle,
 }: {
-  item: ScratchBlockItem;
-  onSelect: (project: ProjectItem, trigger: HTMLButtonElement) => void;
-  presentation: "canvas" | "list";
+  auroraEnabled: boolean;
+  onAuroraToggle?: () => void;
 }) {
-  const handleSelect = (event: React.MouseEvent<HTMLButtonElement>) => {
-    const previewProject: ProjectItem = {
-      type: "project",
-      id: item.id,
-      title: item.title,
-      description: item.description,
-      image: item.src,
-      tags: [
-        { label: "Scratch", color: "orange" },
-        { label: item.badge, color: "cyan" },
-      ],
-      category: "Scratch Script",
-      link: "#",
+  const feed = useSyncExternalStore(subscribePlayful, getPlayfulSnapshot, getPlayfulServerSnapshot);
+  const solar = feed.data?.solar ?? null;
+  const kpValue = solar ? solar.kpIndex : null;
+  const kpLitBars = kpValue !== null ? Math.max(1, Math.min(9, Math.round(kpValue))) : 0;
+  const history = solar?.kpHistory ?? [];
+
+  const sparkPoints = history
+    .map((val, idx) => {
+      const x = history.length > 1 ? (idx / (history.length - 1)) * 100 : 50;
+      const y = 22 - (Math.min(9, Math.max(0, val)) / 9) * 18;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+
+  return (
+    <section className="cell-info cell-solar" aria-label="NOAA live solar wind and aurora geomagnetic index">
+      <div className="cell-play__head">
+        <span className="cell-eyebrow">SOLAR / AURORA</span>
+        <button
+          type="button"
+          className={`cell-mini-btn${auroraEnabled ? " is-active" : ""}`}
+          aria-pressed={auroraEnabled}
+          onClick={onAuroraToggle}
+          aria-label="背景オーロラの表示を切替"
+        >
+          {auroraEnabled ? "AURORA ON" : "AURORA OFF"}
+        </button>
+      </div>
+
+      <div className="cell-solar__hero">
+        <div className="cell-solar__wind">
+          <small>SOLAR WIND</small>
+          <strong>{solar ? `${Math.round(solar.windSpeedKms)}` : "—"} <span>km/s</span></strong>
+        </div>
+        <div className="cell-solar__kp-badge">
+          <small>{solar ? solar.level : "LIVE"}</small>
+          <strong>{kpValue !== null ? `Kp ${kpValue.toFixed(1)}` : "—"}</strong>
+        </div>
+      </div>
+
+      <div className="cell-solar__bars" aria-label="Kp geomagnetic scale from 1 to 9">
+        {Array.from({ length: 9 }, (_, i) => {
+          const barIndex = i + 1;
+          const isLit = kpLitBars >= barIndex;
+          const isHigh = barIndex >= 5;
+          return (
+            <span
+              key={barIndex}
+              className={`cell-solar__bar${isLit ? " is-lit" : ""}${isLit && isHigh ? " is-storm" : ""}`}
+            />
+          );
+        })}
+      </div>
+
+      {history.length > 1 && (
+        <svg className="cell-solar__spark" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true">
+          <polyline points={sparkPoints} fill="none" stroke="rgba(212, 180, 119, 0.72)" strokeWidth="1.2" />
+        </svg>
+      )}
+
+      <div className="cell-solar__footer">
+        <span>NOAA SWPC REALTIME</span>
+        <span>{solar?.densityPcm3 !== null && solar?.densityPcm3 !== undefined ? `${solar.densityPcm3.toFixed(1)} p/cm³` : "GEOMAGNETIC"}</span>
+      </div>
+    </section>
+  );
+}
+
+/* ── 3. Tokyo Sky Light, Golden Hour & Moon ── */
+const LUNAR_SYNODIC_DAYS = 29.530588853;
+const KNOWN_NEW_MOON_MS = Date.UTC(2000, 0, 6, 18, 14, 0);
+
+function getCompactMoon(targetMs: number): { label: string; illum: number } {
+  const age = (((targetMs - KNOWN_NEW_MOON_MS) / 86_400_000) % LUNAR_SYNODIC_DAYS + LUNAR_SYNODIC_DAYS) % LUNAR_SYNODIC_DAYS;
+  const cycle = age / LUNAR_SYNODIC_DAYS;
+  const illum = Math.round(((1 - Math.cos(2 * Math.PI * cycle)) / 2) * 100);
+  if (cycle < 0.04 || cycle >= 0.96) return { label: "新月", illum };
+  if (cycle < 0.22) return { label: "三日月", illum };
+  if (cycle < 0.28) return { label: "上弦", illum };
+  if (cycle < 0.46) return { label: "十三夜", illum };
+  if (cycle < 0.54) return { label: "満月", illum };
+  if (cycle < 0.72) return { label: "更待", illum };
+  if (cycle < 0.78) return { label: "下弦", illum };
+  return { label: "有明", illum };
+}
+
+function formatDurationShort(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function SkyLightCell() {
+  const feed = useSyncExternalStore(subscribePlayful, getPlayfulSnapshot, getPlayfulServerSnapshot);
+  const [nowMs, setNowMs] = useState<number | null>(null);
+  const [offsetHours, setOffsetHours] = useState(0);
+
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => setNowMs(Date.now()));
+    const interval = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearInterval(interval);
     };
-    onSelect(previewProject, event.currentTarget);
+  }, []);
+
+  const sky = feed.data?.sky ?? null;
+  const simMs = nowMs !== null ? nowMs + offsetHours * 3_600_000 : null;
+  const moon = simMs !== null ? getCompactMoon(simMs) : null;
+
+  let countdownLabel = "SOLAR WINDOW";
+  let countdownValue = "—";
+  let sunProgress = 0.5;
+  let isDaylight = false;
+
+  if (sky && simMs !== null) {
+    const riseMs = Date.parse(sky.sunriseIso);
+    const setMs = Date.parse(sky.sunsetIso);
+    const nextRiseMs = Date.parse(sky.nextSunriseIso);
+    const goldenStartMs = setMs - 45 * 60_000;
+
+    if (simMs < riseMs) {
+      countdownLabel = "UNTIL SUNRISE";
+      countdownValue = formatDurationShort(riseMs - simMs);
+      sunProgress = 0;
+    } else if (simMs < goldenStartMs) {
+      isDaylight = true;
+      countdownLabel = "GOLDEN HOUR IN";
+      countdownValue = formatDurationShort(goldenStartMs - simMs);
+      sunProgress = Math.min(1, Math.max(0, (simMs - riseMs) / Math.max(1, setMs - riseMs)));
+    } else if (simMs < setMs) {
+      isDaylight = true;
+      countdownLabel = "GOLDEN HOUR · SUNSET";
+      countdownValue = formatDurationShort(setMs - simMs);
+      sunProgress = Math.min(1, Math.max(0, (simMs - riseMs) / Math.max(1, setMs - riseMs)));
+    } else {
+      countdownLabel = "NEXT SUNRISE";
+      countdownValue = formatDurationShort((nextRiseMs > simMs ? nextRiseMs : simMs + 3_600_000) - simMs);
+      sunProgress = 1;
+    }
+  }
+
+  const sunX = 12 + sunProgress * 196;
+  const sunY = isDaylight ? 28 - Math.sin(sunProgress * Math.PI) * 20 : 30;
+
+  return (
+    <section className="cell-info cell-sky" aria-label="Tokyo real-time sky condition and golden hour monitor">
+      <div className="cell-play__head">
+        <span className="cell-eyebrow">TOKYO / SKY</span>
+        <div className="cell-play__actions">
+          {offsetHours !== 0 && (
+            <button type="button" className="cell-mini-btn" onClick={() => setOffsetHours(0)}>
+              NOW
+            </button>
+          )}
+          <button
+            type="button"
+            className="cell-mini-btn"
+            onClick={() => setOffsetHours((prev) => (prev + 2) % 24)}
+            aria-label="太陽時刻を2時間進めてプレビュー"
+          >
+            +2H
+          </button>
+        </div>
+      </div>
+
+      <div className="cell-sky__hero">
+        <small>{countdownLabel}{offsetHours !== 0 ? ` (+${offsetHours}H)` : ""}</small>
+        <strong>{countdownValue}</strong>
+      </div>
+
+      <svg className="cell-sky__arc" viewBox="0 0 220 34" aria-hidden="true">
+        <line x1="8" y1="28" x2="212" y2="28" className="cell-sky__horizon" />
+        <path d="M 12 28 Q 110 -8 208 28" className="cell-sky__path" />
+        <circle cx={sunX} cy={sunY} r="3.4" className={`cell-sky__sun${isDaylight ? " is-day" : ""}`} />
+      </svg>
+
+      <div className="cell-sky__metrics">
+        <span>
+          <small>{sky ? sky.weatherLabel : "WEATHER"}</small>
+          {sky ? `${sky.tempC.toFixed(1)}°C` : "—"}
+        </span>
+        <span>
+          <small>CLOUD / WIND</small>
+          {sky ? `${Math.round(sky.cloudCoverPct)}% · ${Math.round(sky.windKmh)}km/h` : "—"}
+        </span>
+        <span>
+          <small>MOON</small>
+          {moon ? `${moon.label} ${moon.illum}%` : "—"}
+        </span>
+      </div>
+    </section>
+  );
+}
+
+/* ── 4. 8x8 Conway's Game of Life Matrix ── */
+const LIFE_STORAGE_KEY = "portfolio-life-matrix-v1";
+const LIFE_PRESETS: Record<"r" | "glider", readonly number[]> = {
+  r: [
+    0, 1, 1, 1, 1, 1, 0, 0,
+    0, 1, 0, 0, 0, 0, 1, 0,
+    0, 1, 0, 0, 0, 0, 1, 0,
+    0, 1, 1, 1, 1, 1, 0, 0,
+    0, 1, 0, 1, 0, 0, 0, 0,
+    0, 1, 0, 0, 1, 0, 0, 0,
+    0, 1, 0, 0, 0, 1, 0, 0,
+    1, 0, 0, 0, 0, 0, 1, 0,
+  ],
+  glider: [
+    0, 1, 0, 0, 0, 0, 0, 0,
+    0, 0, 1, 0, 0, 0, 0, 0,
+    1, 1, 1, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 1, 1, 0,
+    0, 0, 0, 0, 0, 1, 1, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 1, 1, 1, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+  ],
+};
+
+interface LifeStoreSnapshot {
+  cells: readonly number[];
+  generation: number;
+}
+
+const LIFE_SERVER_SNAPSHOT: LifeStoreSnapshot = { cells: LIFE_PRESETS.glider, generation: 0 };
+let lifeSnapshot: LifeStoreSnapshot = LIFE_SERVER_SNAPSHOT;
+let lifeHydrated = false;
+const lifeListeners = new Set<() => void>();
+
+function emitLifeChange() {
+  try {
+    window.sessionStorage.setItem(LIFE_STORAGE_KEY, JSON.stringify(lifeSnapshot));
+  } catch {
+    // Ignore quota issues.
+  }
+  for (const listener of lifeListeners) {
+    listener();
+  }
+}
+
+function subscribeLife(listener: () => void) {
+  if (!lifeHydrated && typeof window !== "undefined") {
+    lifeHydrated = true;
+    try {
+      const raw = window.sessionStorage.getItem(LIFE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { cells?: unknown; generation?: unknown };
+        if (
+          Array.isArray(parsed.cells) &&
+          parsed.cells.length === 64 &&
+          parsed.cells.every((v) => v === 0 || v === 1) &&
+          typeof parsed.generation === "number"
+        ) {
+          lifeSnapshot = { cells: parsed.cells, generation: parsed.generation };
+        }
+      }
+    } catch {
+      // Ignore malformed sessionStorage.
+    }
+  }
+  lifeListeners.add(listener);
+  return () => {
+    lifeListeners.delete(listener);
+  };
+}
+
+function getLifeSnapshot(): LifeStoreSnapshot {
+  return lifeSnapshot;
+}
+
+function getLifeServerSnapshot(): LifeStoreSnapshot {
+  return LIFE_SERVER_SNAPSHOT;
+}
+
+function toggleLifeCell(index: number) {
+  const next = lifeSnapshot.cells.slice();
+  next[index] = next[index] ? 0 : 1;
+  lifeSnapshot = { cells: next, generation: lifeSnapshot.generation };
+  emitLifeChange();
+}
+
+function applyLifePreset(key: keyof typeof LIFE_PRESETS) {
+  lifeSnapshot = { cells: LIFE_PRESETS[key], generation: 0 };
+  emitLifeChange();
+}
+
+function clearLifeGrid() {
+  lifeSnapshot = { cells: new Array<number>(64).fill(0), generation: 0 };
+  emitLifeChange();
+}
+
+function stepLifeGeneration() {
+  const curr = lifeSnapshot.cells;
+  const next = new Array<number>(64).fill(0);
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      let neighbors = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = (x + dx + 8) % 8;
+          const ny = (y + dy + 8) % 8;
+          neighbors += curr[ny * 8 + nx] ?? 0;
+        }
+      }
+      const idx = y * 8 + x;
+      const alive = curr[idx] === 1;
+      next[idx] = alive ? (neighbors === 2 || neighbors === 3 ? 1 : 0) : neighbors === 3 ? 1 : 0;
+    }
+  }
+  lifeSnapshot = { cells: next, generation: lifeSnapshot.generation + 1 };
+  emitLifeChange();
+}
+
+function LifeMatrixCell() {
+  const state = useSyncExternalStore(subscribeLife, getLifeSnapshot, getLifeServerSnapshot);
+  const [running, setRunning] = useState(false);
+  const litCount = state.cells.reduce((sum, v) => sum + v, 0);
+
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => {
+      stepLifeGeneration();
+    }, 360);
+    return () => window.clearInterval(timer);
+  }, [running]);
+
+  return (
+    <section className="cell-info cell-life" aria-label="Interactive 8 by 8 Conway Game of Life matrix">
+      <div className="cell-play__head">
+        <span className="cell-eyebrow">8×8 LIFE</span>
+        <div className="cell-play__actions">
+          <button
+            type="button"
+            className={`cell-mini-btn${running ? " is-active" : ""}`}
+            aria-pressed={running}
+            onClick={() => setRunning((prev) => !prev)}
+          >
+            {running ? "STOP" : "PLAY"}
+          </button>
+          <button type="button" className="cell-mini-btn" onClick={stepLifeGeneration} aria-label="1世代進める">
+            STEP
+          </button>
+          <button type="button" className="cell-mini-btn" onClick={() => applyLifePreset("glider")} aria-label="グライダーを配置">
+            GLD
+          </button>
+          <button type="button" className="cell-mini-btn" onClick={() => applyLifePreset("r")} aria-label="Rを配置">
+            R
+          </button>
+          <button
+            type="button"
+            className="cell-mini-btn"
+            onClick={() => {
+              setRunning(false);
+              clearLifeGrid();
+            }}
+            aria-label="すべて消去"
+          >
+            CLR
+          </button>
+        </div>
+      </div>
+
+      <div className="cell-life__board" role="group" aria-label="ライフゲームキャンバス">
+        {state.cells.map((lit, index) => (
+          <button
+            key={index}
+            type="button"
+            className={`cell-life__pixel${lit ? " is-lit" : ""}`}
+            aria-pressed={Boolean(lit)}
+            aria-label={`Cell ${Math.floor(index / 8) + 1}-${(index % 8) + 1}`}
+            onClick={() => toggleLifeCell(index)}
+          />
+        ))}
+      </div>
+
+      <div className="cell-life__footer">
+        <span>GEN {String(state.generation).padStart(2, "0")}</span>
+        <span>{String(litCount).padStart(2, "0")} / 64 ALIVE</span>
+      </div>
+    </section>
+  );
+}
+
+/* ── 5. Ambient 4x4 Step Sequencer ── */
+const SEQ_PITCHES = [
+  { label: "D5", freq: 587.33 },
+  { label: "A4", freq: 440.0 },
+  { label: "F#4", freq: 369.99 },
+  { label: "D4", freq: 293.66 },
+] as const;
+
+const SEQ_INITIAL_GRID: boolean[][] = [
+  [false, false, true, false],
+  [true, false, false, false],
+  [false, true, false, false],
+  [false, false, false, true],
+];
+
+let sharedSeqCtx: AudioContext | null = null;
+
+function triggerMarimbaTone(freq: number) {
+  if (typeof window === "undefined") return;
+  const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtor) return;
+  if (!sharedSeqCtx || sharedSeqCtx.state === "closed") {
+    sharedSeqCtx = new AudioCtor();
+  }
+  const ctx = sharedSeqCtx;
+  if (ctx.state === "suspended") {
+    void ctx.resume().catch(() => {});
+  }
+
+  const now = ctx.currentTime;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(0.13, now + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.78);
+  gain.connect(ctx.destination);
+
+  const osc = ctx.createOscillator();
+  osc.type = "triangle";
+  osc.frequency.setValueAtTime(freq, now);
+
+  const over = ctx.createOscillator();
+  over.type = "sine";
+  over.frequency.setValueAtTime(freq * 2, now);
+
+  const overGain = ctx.createGain();
+  overGain.gain.setValueAtTime(0.2, now);
+  overGain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+
+  osc.connect(gain);
+  over.connect(overGain);
+  overGain.connect(gain);
+
+  osc.start(now);
+  over.start(now);
+  osc.stop(now + 0.82);
+  over.stop(now + 0.38);
+}
+
+function SynthSeqCell() {
+  const [grid, setGrid] = useState<boolean[][]>(() => SEQ_INITIAL_GRID.map((row) => row.slice()));
+  const [playing, setPlaying] = useState(false);
+  const [stepIndex, setStepIndex] = useState(0);
+  const gridRef = useRef(grid);
+
+  useEffect(() => {
+    gridRef.current = grid;
+  }, [grid]);
+
+  useEffect(() => {
+    if (!playing) return;
+    let cursor = 0;
+    const tick = () => {
+      const col = cursor % 4;
+      cursor += 1;
+      setStepIndex(col);
+      const currentGrid = gridRef.current;
+      for (let r = 0; r < SEQ_PITCHES.length; r++) {
+        if (currentGrid[r]?.[col]) {
+          triggerMarimbaTone(SEQ_PITCHES[r].freq);
+        }
+      }
+    };
+    const raf = window.requestAnimationFrame(tick);
+    const interval = window.setInterval(tick, 420);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearInterval(interval);
+    };
+  }, [playing]);
+
+  const toggleStep = (row: number, col: number) => {
+    setGrid((prev) => {
+      const next = prev.map((r) => r.slice());
+      const nextVal = !next[row][col];
+      next[row][col] = nextVal;
+      if (nextVal) {
+        triggerMarimbaTone(SEQ_PITCHES[row].freq);
+      }
+      return next;
+    });
+  };
+
+  const randomizeGrid = () => {
+    setGrid(
+      SEQ_PITCHES.map(() =>
+        Array.from({ length: 4 }, () => Math.random() < 0.34),
+      ),
+    );
+  };
+
+  const clearGrid = () => {
+    setPlaying(false);
+    setGrid(SEQ_PITCHES.map(() => [false, false, false, false]));
   };
 
   return (
-    <button
-      type="button"
-      className={`cell-scratch-block cell-scratch-block--${item.accent}${presentation === "list" ? " cell-scratch-block--list" : ""}`}
-      aria-label={`${item.title}: ${item.description}（拡大表示）`}
-      onClick={handleSelect}
-    >
-      <div className="cell-scratch-block__header">
-        <span className="cell-scratch-block__badge">
-          <span className="cell-scratch-block__badge-dot" aria-hidden="true" />
-          <span>{item.badge}</span>
-        </span>
-        <span className="cell-scratch-block__zoom">ZOOM ↗</span>
+    <section className="cell-info cell-seq" aria-label="4-step ambient synthesizer sequencer">
+      <div className="cell-play__head">
+        <span className="cell-eyebrow">AMBIENT / SEQ</span>
+        <div className="cell-play__actions">
+          <button
+            type="button"
+            className={`cell-mini-btn${playing ? " is-active" : ""}`}
+            aria-pressed={playing}
+            onClick={() => setPlaying((prev) => !prev)}
+          >
+            {playing ? "STOP" : "PLAY"}
+          </button>
+          <button type="button" className="cell-mini-btn" onClick={randomizeGrid} aria-label="ランダムパターンを生成">
+            RAND
+          </button>
+          <button type="button" className="cell-mini-btn" onClick={clearGrid} aria-label="パターンを消去">
+            CLR
+          </button>
+        </div>
       </div>
-      <div className="cell-scratch-block__stage">
-        <Image
-          src={item.src}
-          alt={item.title}
-          width={item.width}
-          height={item.height}
-          unoptimized
-          loading="lazy"
-          draggable={false}
-        />
+
+      <div className="cell-seq__grid" role="group" aria-label="4×4 ステップシーケンサー">
+        {SEQ_PITCHES.map((pitch, rIdx) => (
+          <div key={pitch.label} className="cell-seq__row">
+            <span className="cell-seq__note">{pitch.label}</span>
+            {grid[rIdx].map((active, cIdx) => {
+              const isHead = playing && stepIndex === cIdx;
+              return (
+                <button
+                  key={`${pitch.label}-${cIdx}`}
+                  type="button"
+                  className={`cell-seq__pad${active ? " is-lit" : ""}${isHead ? " is-head" : ""}`}
+                  aria-pressed={active}
+                  aria-label={`${pitch.label} step ${cIdx + 1}`}
+                  onClick={() => toggleStep(rIdx, cIdx)}
+                />
+              );
+            })}
+          </div>
+        ))}
       </div>
-      <div className="cell-scratch-block__footer">
-        <h3>{item.title}</h3>
-        <p>{item.description}</p>
-      </div>
-    </button>
+    </section>
   );
 }

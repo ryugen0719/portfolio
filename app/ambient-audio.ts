@@ -1,15 +1,17 @@
-export type AmbientPresetId = "gallery-mist" | "quiet-keys" | "deep-horizon";
+export type AmbientPresetId = "gallery-mist" | "quiet-keys" | "starlight" | "deep-horizon";
 
 export type AmbientPreset = {
   id: AmbientPresetId;
   label: string;
   shortLabel: string;
+  mood: string;
 };
 
 export const AMBIENT_PRESETS: AmbientPreset[] = [
-  { id: "gallery-mist", label: "Gallery Mist", shortLabel: "MIST" },
-  { id: "quiet-keys", label: "Quiet Keys", shortLabel: "KEYS" },
-  { id: "deep-horizon", label: "Deep Horizon", shortLabel: "HORIZON" },
+  { id: "gallery-mist", label: "Gallery Mist", shortLabel: "MIST", mood: "柔らかなパッド" },
+  { id: "quiet-keys", label: "Quiet Keys", shortLabel: "KEYS", mood: "静かなピアノ" },
+  { id: "starlight", label: "Starlight", shortLabel: "STAR", mood: "オルゴールの星屑" },
+  { id: "deep-horizon", label: "Deep Horizon", shortLabel: "HORIZON", mood: "深いドローン" },
 ];
 
 // Warm Maj9 / pentatonic voicings (Hz) for non-fatiguing gallery ambience
@@ -23,6 +25,14 @@ const MIST_CHORDS: number[][] = [
 const KEYS_SCALE = [261.63, 293.66, 329.63, 392.0, 440.0, 493.88, 587.33, 659.25]; // C major pentatonic + 7th/9th
 
 const HORIZON_NOTES = [65.41, 98.0, 146.83, 164.81, 246.94]; // C2, G2, D3, E3, B3
+
+// Music-box arpeggio patterns (D major pentatonic, high register)
+const STAR_PATTERNS: number[][] = [
+  [587.33, 739.99, 880.0, 1174.66, 880.0, 739.99],
+  [493.88, 659.25, 739.99, 987.77, 739.99, 659.25],
+  [440.0, 587.33, 739.99, 880.0, 1108.73, 880.0],
+  [392.0, 587.33, 659.25, 783.99, 659.25, 587.33],
+];
 
 function createReverbImpulse(ctx: AudioContext, durationSec = 3.8, decay = 2.5): AudioBuffer {
   const sampleRate = ctx.sampleRate;
@@ -263,6 +273,10 @@ export class AmbientSoundEngine {
       this.busFilter.frequency.setTargetAtTime(640, now, 0.8);
       this.lfoGain.gain.setTargetAtTime(170, now, 0.8);
       this.lfoOsc.frequency.setTargetAtTime(0.055, now, 0.8);
+    } else if (this.preset === "starlight") {
+      this.busFilter.frequency.setTargetAtTime(2400, now, 0.8);
+      this.lfoGain.gain.setTargetAtTime(420, now, 0.8);
+      this.lfoOsc.frequency.setTargetAtTime(0.07, now, 0.8);
     } else if (this.preset === "quiet-keys") {
       this.busFilter.frequency.setTargetAtTime(980, now, 0.8);
       this.lfoGain.gain.setTargetAtTime(140, now, 0.8);
@@ -307,8 +321,78 @@ export class AmbientSoundEngine {
       return;
     }
 
+    if (this.preset === "starlight") {
+      this.triggerMistChord(0.38);
+      const padId = window.setInterval(() => {
+        if (this.isPlaying && this.preset === "starlight") {
+          this.triggerMistChord(0.38);
+        }
+      }, 12000);
+      this.timers.push(padId);
+
+      let patternIndex = 0;
+      let noteIndex = 0;
+      const scheduleNextNote = () => {
+        if (!this.isPlaying || this.preset !== "starlight") return;
+        const pattern = STAR_PATTERNS[patternIndex % STAR_PATTERNS.length];
+        this.triggerMusicBoxNote(pattern[noteIndex % pattern.length]);
+        noteIndex += 1;
+        let delayMs = 520;
+        if (noteIndex >= pattern.length) {
+          noteIndex = 0;
+          patternIndex += 1;
+          delayMs = 1900;
+        }
+        const tid = window.setTimeout(scheduleNextNote, delayMs + Math.random() * 80);
+        this.timers.push(tid);
+      };
+      const first = window.setTimeout(scheduleNextNote, 700);
+      this.timers.push(first);
+      return;
+    }
+
     // deep-horizon
     this.startDeepHorizonDrone();
+  }
+
+  private triggerMusicBoxNote(freq: number): void {
+    if (!this.ctx || !this.voiceBus) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(freq, now);
+
+    const bell = ctx.createOscillator();
+    bell.type = "sine";
+    bell.frequency.setValueAtTime(freq * 3.01, now);
+
+    const bellGain = ctx.createGain();
+    bellGain.gain.setValueAtTime(0.22, now);
+    bellGain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+
+    const env = ctx.createGain();
+    const peak = 0.05 + Math.random() * 0.018;
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(peak, now + 0.006);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 2.6);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.setValueAtTime((Math.random() - 0.5) * 0.7, now);
+
+    osc.connect(env);
+    bell.connect(bellGain);
+    bellGain.connect(env);
+    env.connect(panner);
+    panner.connect(this.voiceBus);
+
+    osc.start(now);
+    bell.start(now);
+    osc.stop(now + 2.7);
+    bell.stop(now + 0.6);
+
+    this.trackTransientNodes([osc, bell, bellGain, env, panner], 2900);
   }
 
   private triggerMistChord(levelScale = 1): void {

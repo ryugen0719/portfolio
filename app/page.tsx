@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore, type CSSProperties } from "react";
+import Image from "next/image";
 import Link from "next/link";
-import Script from "next/script";
 import { GridItem, ProjectItem } from "./types";
 import { gridLayout, itemsRegistry, projects, socialLinks } from "./data";
 import { resolveGridPlacements } from "./grid-layout";
@@ -12,7 +12,7 @@ import {
   type GridTile,
   type UserTabLayouts,
 } from "./tab-layout";
-import { CellContent, ProjectLightbox } from "./components/InfoBlocks";
+import { CellContent, ProjectLightbox, ScratchBackgroundObjects } from "./components/InfoBlocks";
 import { AMBIENT_PRESETS, AmbientSoundEngine, type AmbientPresetId } from "./ambient-audio";
 import TargetCursor from "./components/TargetCursor";
 import Aurora from "./components/Aurora";
@@ -101,7 +101,7 @@ function buildMobileItems(category: GridCategory): GridItem[] {
   const profileItems = ["about", "skills", "specs", "apps", "visualizer"]
     .map((id) => itemsRegistry[id])
     .filter((item): item is GridItem => Boolean(item));
-  const closingItems = ["iss", "countdown", "quote"]
+  const closingItems = ["iss", "countdown", "deepSpace", "solarWeather", "skyLight", "lifeMatrix", "synthSeq", "quote"]
     .map((id) => itemsRegistry[id])
     .filter((item): item is GridItem => Boolean(item));
 
@@ -109,36 +109,36 @@ function buildMobileItems(category: GridCategory): GridItem[] {
     return [brand, ...projects.filter((item) => item.tags.some((tag) => tag.label === "Blender"))];
   }
   if (category === "photography") return [brand, ...projects.filter((item) => item.category === "Photography")];
-  if (category === "scratch") {
-    const scratchProjects = projects.filter((item) => item.category === "Scratch");
-    const blocks = [
-      itemsRegistry.scratchBlockStart,
-      itemsRegistry.scratchBlockLongJump,
-      itemsRegistry.scratchBlockControls,
-      itemsRegistry.scratchBlockClone,
-      itemsRegistry.scratchBlockMath,
-    ].filter((item): item is GridItem => Boolean(item));
-    return [
-      brand,
-      ...(blocks[0] ? [blocks[0]] : []),
-      ...scratchProjects.slice(0, 3),
-      ...(blocks[1] ? [blocks[1]] : []),
-      ...scratchProjects.slice(3, 8),
-      ...(blocks[2] ? [blocks[2]] : []),
-      ...scratchProjects.slice(8, 14),
-      ...(blocks[3] ? [blocks[3]] : []),
-      ...scratchProjects.slice(14, 20),
-      ...(blocks[4] ? [blocks[4]] : []),
-      ...scratchProjects.slice(20),
-    ];
-  }
+  if (category === "scratch") return [brand, ...projects.filter((item) => item.category === "Scratch")];
   if (category === "links") return [brand, ...projects.filter((item) => item.category === "Web"), ...socialLinks];
   if (category === "profile") return [brand, ...profileItems, ...closingItems];
 
+  const featuredHomeProjects: ProjectItem[] = [];
+  const remainingHomeProjects: ProjectItem[] = [];
+  const seenProjectIds = new Set<string>();
+
+  for (const placement of resolvedPlacements) {
+    const item = itemsRegistry[placement.itemId ?? placement.id];
+    if (!item || item.type !== "project" || seenProjectIds.has(item.id)) continue;
+    seenProjectIds.add(item.id);
+    if ((placement.columnSpan ?? 1) > 1 || (placement.rowSpan ?? 1) > 1) {
+      featuredHomeProjects.push(item);
+    } else {
+      remainingHomeProjects.push(item);
+    }
+  }
+
+  const aboutItem = itemsRegistry.about;
+  const otherProfileItems = ["skills", "specs", "apps", "visualizer"]
+    .map((id) => itemsRegistry[id])
+    .filter((item): item is GridItem => Boolean(item));
+
   return [
     brand,
-    ...profileItems,
-    ...projects.filter((item) => !item.blenderTabOnly && !item.photoTabOnly && !item.scratchTabOnly && item.category !== "Web"),
+    ...(aboutItem ? [aboutItem] : []),
+    ...featuredHomeProjects,
+    ...otherProfileItems,
+    ...remainingHomeProjects,
     ...socialLinks,
     ...closingItems,
   ];
@@ -170,9 +170,9 @@ const MOBILE_CATEGORY_COUNTS = Object.fromEntries(
   GRID_CATEGORIES.map(({ id }) => [id, buildMobileItems(id).length]),
 ) as Record<GridCategory, number>;
 
-const CELL_W = 310;
-const CELL_H = 250;
-const GAP = 14;
+const CELL_W = 360;
+const CELL_H = 290;
+const GAP = 16;
 const STEP_X = CELL_W + GAP;
 const STEP_Y = CELL_H + GAP;
 const CONTENT_W = COLS * STEP_X;
@@ -182,6 +182,7 @@ const DRAG_FRICTION = 0.975;
 const MOBILE_DRAG_FRICTION = 0.975;
 const WHEEL_FRICTION = 0.965;
 const WHEEL_SPEED = 1.2;
+const DEFAULT_CANVAS_ZOOM = 0.9;
 const MIN_CANVAS_ZOOM = 0.55;
 const MAX_CANVAS_ZOOM = 1.75;
 const WHEEL_ZOOM_SPEED = 0.002;
@@ -216,9 +217,7 @@ function mod(n: number, m: number): number {
 
 const TARGET_CURSOR_SELECTOR = [
   ".cell-project",
-  ".cell-scratch-block",
   ".cell-social-link",
-  ".cell-switch",
   ".audio-visualizer",
   ".canvas-filter__button",
   ".canvas-control-btn",
@@ -241,11 +240,14 @@ function getDaypartInfo(hour: number): { id: Daypart; greeting: string } {
   return { id: "night", greeting: "LATE NIGHT STUDIO" };
 }
 
+const AURORA_SECRET_TAPS = 5;
+const AURORA_TAP_WINDOW_MS = 2200;
+
 const AURORA_PALETTES: Record<Daypart, string[]> = {
-  morning: ["#ff9a76", "#ffd166", "#7ef9c8", "#56ccf2", "#b892ff"],
-  day: ["#48dbfb", "#5efce8", "#ffd166", "#ff7eb3", "#7b61ff"],
-  evening: ["#ff5f6d", "#ff9966", "#ffd166", "#c471ed", "#4facfe"],
-  night: ["#00f5a0", "#00d9f5", "#7b61ff", "#ff4fd8", "#38ef7d"],
+  morning: ["#f2b880", "#ffd59a", "#7ad9b8", "#5ea9d6", "#9a82d6"],
+  day: ["#4fd1c5", "#6be6c8", "#e8c47a", "#7aa7e0", "#8c7ae6"],
+  evening: ["#e87d6b", "#f2a66b", "#e8c87a", "#a974cf", "#5d9bd5"],
+  night: ["#2ee6a6", "#35c9e0", "#7c6ef0", "#c96ad8", "#4ae290"],
 };
 
 const WALK_MILESTONES = [
@@ -284,21 +286,25 @@ export default function PortfolioPage() {
   const [activeProjectOrigin, setActiveProjectOrigin] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [lightboxClosing, setLightboxClosing] = useState(false);
   const lightboxCloseTimerRef = useRef<number | null>(null);
-  const [spotlightModeOn, setSpotlightModeOn] = useState(false);
-  const switchSoundRef = useRef<HTMLAudioElement>(null);
   const [starfallActive, setStarfallActive] = useState(false);
   const [starfallRun, setStarfallRun] = useState(0);
   const starfallTimerRef = useRef<number | null>(null);
   const [daypartInfo, setDaypartInfo] = useState<{ id: Daypart; greeting: string } | null>(null);
+  const [auroraEnabled, setAuroraEnabled] = useState(false);
   const [warpedProjectId, setWarpedProjectId] = useState<string | null>(null);
   const [galleryToast, setGalleryToast] = useState<string | null>(null);
+  const auroraTapCountRef = useRef(0);
+  const auroraTapTimerRef = useRef<number | null>(null);
   const visibleCellsRef = useRef<VisibleCell[]>([]);
   const pendingCategoryRef = useRef<GridCategory>("all");
   const filteredGrid = useMemo(() => buildFilteredGrid(displayCategory, userTabLayouts), [displayCategory, userTabLayouts]);
   const gridCategoryCounts = useMemo(
     () =>
       Object.fromEntries(
-        GRID_CATEGORIES.map(({ id }) => [id, buildFilteredGrid(id, userTabLayouts).items.filter(Boolean).length]),
+        GRID_CATEGORIES.map(({ id }) => [
+          id,
+          buildFilteredGrid(id, userTabLayouts).items.filter((tile) => tile !== null && tile.item.type !== "scratchBlock").length,
+        ]),
       ) as Record<GridCategory, number>,
     [userTabLayouts],
   );
@@ -322,35 +328,6 @@ export default function PortfolioPage() {
       window.removeEventListener("storage", loadSavedLayouts);
     };
   }, []);
-
-  const toggleSpotlightMode = useCallback(() => {
-    const sound = switchSoundRef.current;
-    if (sound) {
-      if (sound.readyState > 0) sound.currentTime = 0;
-      sound.volume = 0.34;
-      void sound.play().catch(() => undefined);
-    }
-    setSpotlightModeOn((isOn) => !isOn);
-  }, []);
-
-  useEffect(() => {
-    const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)");
-    if (!spotlightModeOn || !finePointer.matches || isMobileViewport || showMobileList) {
-      document.body.classList.remove("darkroom-active");
-      return;
-    }
-
-    document.body.classList.add("darkroom-active");
-    const turnOffWithEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSpotlightModeOn(false);
-    };
-    window.addEventListener("keydown", turnOffWithEscape);
-
-    return () => {
-      document.body.classList.remove("darkroom-active");
-      window.removeEventListener("keydown", turnOffWithEscape);
-    };
-  }, [spotlightModeOn, isMobileViewport, showMobileList]);
 
   useEffect(() => {
     const canvasMode = isMobileViewport && !showMobileList;
@@ -395,7 +372,7 @@ export default function PortfolioPage() {
     startCenter: { x: 0, y: 0 },
     hadPinch: false,
   });
-  const zoomRef = useRef(1);
+  const zoomRef = useRef(DEFAULT_CANVAS_ZOOM);
   const isDraggingRef = useRef(false);
   const dragMovedRef = useRef(false);
   const suppressClickRef = useRef(false);
@@ -685,6 +662,9 @@ export default function PortfolioPage() {
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
+      if (auroraTapTimerRef.current !== null) {
+        window.clearTimeout(auroraTapTimerRef.current);
+      }
     };
   }, [syncCameraState]);
 
@@ -837,6 +817,17 @@ export default function PortfolioPage() {
     }
   }, [activeProject, ambientPreset, getAmbientEngine, soundEnabled]);
 
+  const selectAmbientPreset = useCallback(async (presetId: AmbientPresetId) => {
+    setAmbientPreset(presetId);
+    const engine = getAmbientEngine();
+    engine.setPreset(presetId);
+    if (!soundEnabled) {
+      const ok = await engine.start(activeProject ? 0.12 : 0.24);
+      setAudioAnalyser(engine.getAnalyser());
+      setSoundEnabled(ok);
+    }
+  }, [activeProject, getAmbientEngine, soundEnabled]);
+
   useEffect(() => {
     if (!mounted) return;
     const engine = getAmbientEngine();
@@ -885,7 +876,7 @@ export default function PortfolioPage() {
       return;
     }
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      zoomRef.current = 1;
+      zoomRef.current = DEFAULT_CANVAS_ZOOM;
       setDisplayCategory(category);
       setOutgoingCells(null);
       setCategoryTransitionPhase("idle");
@@ -904,7 +895,7 @@ export default function PortfolioPage() {
         scale: zoomNow,
       })),
     );
-    zoomRef.current = 1;
+    zoomRef.current = DEFAULT_CANVAS_ZOOM;
     setDisplayCategory(category);
     setCategoryTransitionPhase("transitioning");
     setCategoryTransitionRun((run) => run + 1);
@@ -1163,8 +1154,8 @@ export default function PortfolioPage() {
 
   const resetCamera = useCallback(() => {
     playUiSound();
-    const target = getBrandCameraTarget(vpSize.w, vpSize.h);
-    animateCameraTo(target.x, target.y, 1);
+    const target = getBrandCameraTarget(vpSize.w / DEFAULT_CANVAS_ZOOM, vpSize.h / DEFAULT_CANVAS_ZOOM);
+    animateCameraTo(target.x, target.y, DEFAULT_CANVAS_ZOOM);
   }, [animateCameraTo, playUiSound, vpSize.h, vpSize.w]);
 
   const resetZoom = useCallback(() => {
@@ -1172,7 +1163,7 @@ export default function PortfolioPage() {
     const transform = getAnchoredZoomTransform({
       camera: cameraRef.current,
       startZoom: zoomRef.current,
-      requestedZoom: 1,
+      requestedZoom: DEFAULT_CANVAS_ZOOM,
       startAnchor: { x: vpSize.w / 2, y: vpSize.h / 2 },
       nextAnchor: { x: vpSize.w / 2, y: vpSize.h / 2 },
       viewportOrigin: { x: 0, y: 0 },
@@ -1278,6 +1269,38 @@ export default function PortfolioPage() {
     }, 2400);
     showGalleryToast(`WARPED TO — ${picked.title}`, 2600);
   }, [categoryProjects, focusCameraOnProject, isMobile, playUiSound, showGalleryToast]);
+
+  const handleBrandLogoClick = useCallback(() => {
+    auroraTapCountRef.current += 1;
+    if (auroraTapTimerRef.current !== null) {
+      window.clearTimeout(auroraTapTimerRef.current);
+    }
+
+    if (auroraTapCountRef.current >= AURORA_SECRET_TAPS) {
+      auroraTapCountRef.current = 0;
+      auroraTapTimerRef.current = null;
+      const next = !auroraEnabled;
+      setAuroraEnabled(next);
+      playUiSound();
+      showGalleryToast(
+        next ? "SECRET UNLOCKED — AURORA ON" : "AURORA MODE — OFF",
+        next ? 3200 : 2200,
+      );
+      return;
+    }
+
+    auroraTapTimerRef.current = window.setTimeout(() => {
+      auroraTapCountRef.current = 0;
+      auroraTapTimerRef.current = null;
+    }, AURORA_TAP_WINDOW_MS);
+  }, [auroraEnabled, playUiSound, showGalleryToast]);
+
+  const toggleAuroraFromCard = useCallback(() => {
+    const next = !auroraEnabled;
+    setAuroraEnabled(next);
+    playUiSound();
+    showGalleryToast(next ? "AURORA SYNC — ON" : "AURORA SYNC — OFF", 2400);
+  }, [auroraEnabled, playUiSound, showGalleryToast]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1393,6 +1416,9 @@ export default function PortfolioPage() {
       />
       {/* Loading Screen */}
       <div className={`loading-screen ${isLoaded ? "is-hidden" : ""}`}>
+        <div className="loading-emblem" aria-hidden="true">
+          <Image src="/Logo.jpg" alt="" width={64} height={64} sizes="54px" priority draggable={false} />
+        </div>
         <div className="loading-text">RYUGEN</div>
         <div className="loading-bar-container">
           <div className="loading-bar" />
@@ -1403,18 +1429,19 @@ export default function PortfolioPage() {
         <>
           {/* Background layers */}
           <div className="canvas-bg" />
-          {!spotlightModeOn && (
+          {auroraEnabled && (
             <div className="canvas-aurora" aria-hidden="true">
               <Aurora
                 colorStops={AURORA_PALETTES[daypartInfo?.id ?? "day"]}
-                amplitude={1.15}
+                amplitude={1.1}
                 blend={0.62}
-                speed={0.55}
+                speed={0.48}
                 height={0.52}
-                glow={0.65}
-                brightness={0.88}
+                glow={0.68}
+                brightness={0.9}
                 layers={3}
-                opacity={0.54}
+                opacity={0.56}
+                intro
                 mouseInteraction={!isMobileViewport}
                 paused={isPageHidden || Boolean(activeProject)}
                 dpr={1.25}
@@ -1422,60 +1449,23 @@ export default function PortfolioPage() {
             </div>
           )}
           <div ref={gridTexRef} className="canvas-grid-tex" />
-          <div ref={particlesLayerRef} id="particles-js" className="particles-layer" aria-hidden="true">
+          <div ref={particlesLayerRef} className="particles-layer" aria-hidden="true">
             <span className="parallax-particles parallax-particles--far" />
             <span className="parallax-particles parallax-particles--mid" />
             <span className="parallax-particles parallax-particles--near" />
             <span className="ambient-meteor" />
           </div>
-          <Script
-            src="/vendor/particles.js"
-            strategy="afterInteractive"
-            onReady={() => {
-              const particleWindow = window as typeof window & {
-                particlesJS?: (id: string, config: object) => void;
-              };
-              if (!particleWindow.particlesJS) return;
-              const host = document.getElementById("particles-js");
-              if (!host || host.querySelector("canvas")) return;
-
-              particleWindow.particlesJS("particles-js", {
-                particles: {
-                  number: { value: window.matchMedia("(max-width: 767px)").matches ? 24 : 64, density: { enable: true, value_area: 1000 } },
-                  color: { value: ["#d8cdbb", "#c6a66b", "#f3eee5"] },
-                  shape: { type: "circle" },
-                  opacity: { value: 0.42, random: true, anim: { enable: true, speed: 0.45, opacity_min: 0.12, sync: false } },
-                  size: { value: 2.4, random: true, anim: { enable: false } },
-                  line_linked: { enable: false },
-                  move: {
-                    enable: true,
-                    speed: 0.42,
-                    direction: "none",
-                    random: true,
-                    straight: false,
-                    out_mode: "out",
-                    bounce: false,
-                    attract: { enable: false },
-                  },
-                },
-                interactivity: {
-                  detect_on: "canvas",
-                  events: { onhover: { enable: false }, onclick: { enable: false }, resize: true },
-                },
-                retina_detect: false,
-              });
-            }}
-          />
 
           <div ref={sparkLayerRef} className="click-spark-layer" aria-hidden="true" />
           {/* Vignette overlay for edge darkening */}
           <div className="vignette" />
-          {spotlightModeOn && !isMobileViewport && !showMobileList && <div className="darkroom-overlay" aria-hidden="true" />}
           <div className="topbar-shade" aria-hidden="true" />
 
           {!isMobile && <div className="canvas-label canvas-label--left">
-            <span className="canvas-label__rule" />
-            <span>RYUGEN</span>
+            <span className="brand-mini-mark" aria-hidden="true">
+              <Image src="/Logo.jpg" alt="" width={24} height={24} sizes="20px" draggable={false} />
+            </span>
+            <span className="canvas-label__wordmark">RYUGEN</span>
             <span className="canvas-label__divider">/</span>
             <span className="canvas-label__daydot" aria-hidden="true" />
             <span className="canvas-label__muted">{daypartInfo ? daypartInfo.greeting : "ABOUT ME / CREATIVE WORK"}</span>
@@ -1512,19 +1502,13 @@ export default function PortfolioPage() {
             src="/audio/juniorsoundays-ui-sound-56-527824.mp3"
             preload="metadata"
           />
-          <audio
-            ref={switchSoundRef}
-            className="ambient-audio-source"
-            src="/audio/light-switch.mp3"
-            preload="metadata"
-          />
           {!isMobile && (
             <div className="canvas-controls">
               {zoomPercent !== 100 && (
                 <button
                   type="button"
                   className="canvas-control-btn"
-                  aria-label="ズームを100%に戻す"
+                  aria-label={`ズームを${Math.round(DEFAULT_CANVAS_ZOOM * 100)}%に戻す`}
                   onClick={resetZoom}
                 >
                   {zoomPercent}%
@@ -1590,8 +1574,10 @@ export default function PortfolioPage() {
             <header className="mobile-header">
               <div className="mobile-header__top">
                 <div className="mobile-brand-mark">
-                  <span className="canvas-label__rule" aria-hidden="true" />
-                  <span>RYUGEN</span>
+                  <span className="brand-mini-mark" aria-hidden="true">
+                    <Image src="/Logo.jpg" alt="" width={24} height={24} sizes="20px" draggable={false} />
+                  </span>
+                  <span className="canvas-label__wordmark">RYUGEN</span>
                 </div>
                 <div className="mobile-audio-group">
                   {soundEnabled && (
@@ -1709,7 +1695,7 @@ export default function PortfolioPage() {
                 {outgoingCells.map(({ key, item, x, y, w, h, scale = 1 }) => (
                   <div
                     key={key}
-                    className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "scratchBlock" ? " canvas-cell--scratch-block" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "status", "countdown", "iss", "quote", "stat", "section", "creativeFocus", "journey", "archiveStats"].includes(item.type) ? " canvas-cell--text" : ""}`}
+                    className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "scratchBlock" ? " canvas-cell--scratch-block" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "countdown", "iss", "quote", "stat", "section", "creativeFocus", "journey", "archiveStats", "deepSpace", "solarWeather", "skyLight", "lifeMatrix", "synthSeq"].includes(item.type) ? " canvas-cell--text" : ""}`}
                     style={{
                       width: w,
                       height: h,
@@ -1718,7 +1704,7 @@ export default function PortfolioPage() {
                     }}
                   >
                     <div className="canvas-cell__reveal">
-                      <CellContent item={item} imageSizes={`${Math.ceil(w)}px`} onProjectSelect={selectProject} audioAnalyser={audioAnalyser} soundEnabled={soundEnabled} audioLabel={(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).label.toUpperCase()} onAudioToggle={toggleAmbientAudio} brandVariant={displayCategory} spotlightOn={spotlightModeOn} onSpotlightToggle={toggleSpotlightMode} />
+                      <CellContent item={item} imageSizes={`${Math.ceil(w)}px`} onProjectSelect={selectProject} audioAnalyser={audioAnalyser} soundEnabled={soundEnabled} audioLabel={(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).label.toUpperCase()} onAudioToggle={toggleAmbientAudio} ambientPreset={ambientPreset} onAmbientPresetSelect={selectAmbientPreset} brandVariant={displayCategory} onBrandLogoClick={handleBrandLogoClick} auroraEnabled={auroraEnabled} onAuroraToggle={toggleAuroraFromCard} />
                     </div>
                   </div>
                 ))}
@@ -1732,7 +1718,7 @@ export default function PortfolioPage() {
               {visibleCells.map(({ key, item, x, y, w, h, delayMs }) => (
                 <div
                   key={key}
-                  className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "scratchBlock" ? " canvas-cell--scratch-block" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "status", "countdown", "iss", "quote", "stat", "section", "creativeFocus", "journey", "archiveStats"].includes(item.type) ? " canvas-cell--text" : ""}${item.type === "project" && warpedProjectId === item.id ? " is-warped" : ""}`}
+                  className={`canvas-cell${item.type === "project" ? " canvas-cell--project" : item.type === "scratchBlock" ? " canvas-cell--scratch-block" : item.type === "socialLink" ? " canvas-cell--social" : item.type === "brand" ? " canvas-cell--brand" : ["about", "specs", "skills", "apps", "visualizer", "spacer", "countdown", "iss", "quote", "stat", "section", "creativeFocus", "journey", "archiveStats", "deepSpace", "solarWeather", "skyLight", "lifeMatrix", "synthSeq"].includes(item.type) ? " canvas-cell--text" : ""}${item.type === "project" && warpedProjectId === item.id ? " is-warped" : ""}`}
                   style={{
                     width: w,
                     height: h,
@@ -1749,9 +1735,12 @@ export default function PortfolioPage() {
                       soundEnabled={soundEnabled}
                       audioLabel={(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).label.toUpperCase()}
                       onAudioToggle={toggleAmbientAudio}
+                      ambientPreset={ambientPreset}
+                      onAmbientPresetSelect={selectAmbientPreset}
                       brandVariant={displayCategory}
-                      spotlightOn={spotlightModeOn}
-                      onSpotlightToggle={toggleSpotlightMode}
+                      onBrandLogoClick={handleBrandLogoClick}
+                      auroraEnabled={auroraEnabled}
+                      onAuroraToggle={toggleAuroraFromCard}
                     />
                   </div>
                 </div>
@@ -1760,7 +1749,9 @@ export default function PortfolioPage() {
           </div>}
 
           {isMobile && (
-            <main className="mobile-main">
+            <>
+              {displayCategory === "scratch" && <ScratchBackgroundObjects />}
+              <main className="mobile-main">
               <section className="mobile-results" aria-labelledby="mobile-results-title">
                 <div className="mobile-results__heading">
                   <span className="mobile-results__eyebrow">SELECTED VIEW</span>
@@ -1786,10 +1777,13 @@ export default function PortfolioPage() {
                           soundEnabled={soundEnabled}
                           audioLabel={(AMBIENT_PRESETS.find((p) => p.id === ambientPreset) ?? AMBIENT_PRESETS[0]).label.toUpperCase()}
                           onAudioToggle={toggleAmbientAudio}
+                          ambientPreset={ambientPreset}
+                          onAmbientPresetSelect={selectAmbientPreset}
                           brandVariant={displayCategory}
+                          onBrandLogoClick={handleBrandLogoClick}
+                          auroraEnabled={auroraEnabled}
+                          onAuroraToggle={toggleAuroraFromCard}
                           presentation="list"
-                          spotlightOn={spotlightModeOn}
-                          onSpotlightToggle={toggleSpotlightMode}
                         />
                       </article>
                     ))}
@@ -1800,6 +1794,7 @@ export default function PortfolioPage() {
               </section>
               <footer className="mobile-footer">RYUGEN <span>·</span> DESIGN / CODE / IMAGE</footer>
             </main>
+            </>
           )}
           {galleryToast && (
             <div key={galleryToast} className="gallery-toast" role="status" aria-live="polite">

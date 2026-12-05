@@ -244,6 +244,12 @@ export default function LayoutEditorPage() {
         "scratchBlockControls",
         "scratchBlockClone",
         "scratchBlockMath",
+        "scratchMiniMove",
+        "scratchMiniLooks",
+        "scratchMiniWait",
+        "scratchMiniVar",
+        "scratchMiniRandom",
+        "scratchMiniKey",
         ...projectList.filter((p) => p.category === "Scratch").map((p) => p.id),
       ].filter((id) => id in dynamicRegistry);
     }
@@ -251,7 +257,7 @@ export default function LayoutEditorPage() {
       const socials = Object.values(dynamicRegistry).filter((i) => i.type === "socialLink").map((i) => i.id);
       return ["brand", "sectionSns", "sectionWebApps", ...projectList.filter((p) => p.category === "Web").map((p) => p.id), ...socials].filter((id) => id in dynamicRegistry);
     }
-    return ["brand", "sectionProfile", "about", "creativeFocus", "journey", "archiveStats", "skills", "specs", "apps", "visualizer", "iss", "countdown", "status", "quote"].filter((id) => id in dynamicRegistry);
+    return ["brand", "sectionProfile", "about", "creativeFocus", "journey", "archiveStats", "skills", "specs", "apps", "visualizer", "iss", "countdown", "deepSpace", "solarWeather", "skyLight", "lifeMatrix", "synthSeq", "quote"].filter((id) => id in dynamicRegistry);
   }, [dynamicRegistry, projectList]);
 
   // Uses the exact same shared resolver as PortfolioPage so /layout-editor matches live view 100%
@@ -337,6 +343,11 @@ export default function LayoutEditorPage() {
     if (itemId === "creativeFocus") return "What I Make";
     if (itemId === "journey") return "Journey";
     if (itemId === "archiveStats") return "Works Archive";
+    if (itemId === "deepSpace") return "NASA Deep Space";
+    if (itemId === "solarWeather") return "Solar & Aurora";
+    if (itemId === "skyLight") return "Tokyo Golden Hour";
+    if (itemId === "lifeMatrix") return "8×8 Life Matrix";
+    if (itemId === "synthSeq") return "Ambient Sequencer";
     const item = dynamicRegistry[itemId];
     if (item?.type === "project") return item.title;
     if (item?.type === "socialLink") return item.name;
